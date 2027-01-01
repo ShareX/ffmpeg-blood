@@ -297,3 +297,29 @@ test "a camera with several planes: numbers, padded rows, planes that lie" {
     assert std.slice.eq(Api.Single.buffer(2, 12345), buffer(2))
     assert Api.Multi.buffer(2, 0x7FFF_0000_1000)[4] == 9 && Api.Multi.buffer(2, 0x7FFF_0000_1000)[72] == 8
 }
+
+priv fn pretend(name: str, abilities: u64) -> Device {
+    let d: [u8; 256] = [0; 256]
+    let bytes = std.bytes.of_str(name)
+    for i in 0..bytes.len() { d[16 + i] = bytes[i] }
+    put32(mut d, 84, abilities | 0x8000_0000)
+    put32(mut d, 88, abilities)
+    Device.read(d)
+}
+
+test "a tablet's devices: only the cameras, the front one first" {
+    let devices: Vec<Device> = Vec.new()
+    devices.push(pretend("decoder", 0x0420_4000))
+    devices.push(pretend("Rear camera", 0x0420_1000))
+    let front = pretend("Front camera", 0x0420_1000)
+    let answer = ask_orientation()
+    assert says_front(answer)
+    front.front = true
+    devices.push(front)
+    devices.push(pretend("encoder", 0x0420_4000))
+    for _ in 10..14 { devices.push(pretend("jpeg", 0x0420_4000)) }
+    let places = front_first(devices)
+    assert places.len() == 2 && places[0] == 2 && places[1] == 1
+    put32(mut answer, 4, 1)
+    assert !says_front(answer)
+}

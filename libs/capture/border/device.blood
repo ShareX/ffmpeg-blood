@@ -1,0 +1,15 @@
+//! What one open `/dev/video*` says it is. The caller walks the devices and orders them with `capture.front_first`.
+namespace capture.border
+
+/// The abilities of the device and, for a camera, which way it looks. None if it does not answer.
+pub fn device(fd: std.os.Fd) -> Option<capture.Device> needs { Kernel } {
+    let d: [u8; 256] = [0; 256]
+    if call(fd, capture.QUERY_ABILITIES, mut d) != 0 { return .None }
+    let found = capture.Device.read(d)
+    if found.camera {
+        let asked = capture.ask_orientation()
+        // A camera without this control is not an error: it just does not say.
+        if call(fd, capture.GET_CONTROL, mut asked) == 0 { found.front = capture.says_front(asked) }
+    }
+    .Some(found)
+}

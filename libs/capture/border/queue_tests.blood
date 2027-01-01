@@ -62,3 +62,16 @@ test "a pretend camera of each interface, with padded rows: the picture comes ou
         assert raw[line + 1] == 17 && raw[width] == 7
     }
 }
+
+test "a file is no camera" {
+    provide { std.sys.Host, capture.border.Kernel } {
+        let dir = std.test.TempDir.new()?
+        defer { std.test.TempDir.close_quiet(move dir) }
+        let path = dir.join("no-device") ?? ""
+        let one = Vec.filled<u8>(1, 0)
+        std.sys.Fs.write_atomic(path, one.view_of())?
+        let fd = std.sys.Fs.open(path, .ReadWrite)?
+        defer { std.sys.Fs.close_quiet(move fd) }
+        assert capture.border.device(fd) is .None
+    }
+}

@@ -19,7 +19,7 @@ bbcapture sound --time 60 -o note.m4a
 | Without the pointer | `--no-pointer` |
 | A program whose drawing the X server does not report | `--every` takes each picture, needed or not |
 
-- **Cameras** are read through V4L2's single-planar and [multi-planar](https://docs.kernel.org/userspace-api/media/v4l/planar-apis.html) interfaces. With the second, the formats used are [NV12 and NV12M](https://docs.kernel.org/userspace-api/media/v4l/pixfmt-yuv-planar.html), with padded lines. Devices that convert pictures (decoders, encoders, JPEG units) are not cameras.
+- **Cameras** are read through V4L2's single-planar and [multi-planar](https://docs.kernel.org/userspace-api/media/v4l/planar-apis.html) interfaces. With the second, the formats used are [NV12 and NV12M](https://docs.kernel.org/userspace-api/media/v4l/pixfmt-yuv-planar.html), with padded lines. Devices that convert pictures (decoders, encoders, JPEG units) are not cameras. A program can ask `capture.border.device` what a node is and `capture.front_first` for the cameras among them, the one that looks to the front first.
 - **Nothing is recorded in the background.** Recording starts only with one of the commands `screen`, `camera` or `sound`. Before the first picture a line says what is recorded and to which file, and one at the end what came of it: pictures, how far the clock of the sound was off, silence that had to be put in, pictures that were left out.
 - **An old file with the same name is replaced**, but only after all devices have been opened.
 - The exit status is 0, or 1 if the recording was refused or ended early by trouble (with the reason), or 2 for wrong use. Ctrl-C and SIGTERM are a normal end.

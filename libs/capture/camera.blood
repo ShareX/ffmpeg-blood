@@ -31,6 +31,32 @@ pub struct Device {
     pub why: str
     /// Which interface its pictures come through. With both, the single one is used.
     pub api: Api = .Single
+    /// It says that it looks at the person in front of the screen.
+    pub front: bool = false
+}
+
+/// `VIDIOC_G_CTRL`
+pub const GET_CONTROL: u64 = 0xC008_561B
+
+/// Asks a camera which way it looks, `V4L2_CID_CAMERA_ORIENTATION`.
+pub fn ask_orientation() -> [u8; 256] {
+    let d: [u8; 256] = [0; 256]
+    put(mut d, 0, 0x009A_0922)
+    d
+}
+
+/// Whether the answered question says `V4L2_CAMERA_ORIENTATION_FRONT`. Only an answer that the device gave without an error counts.
+pub fn says_front(d: [u8; 256]) -> bool { word(d, 4) == 0 }
+
+/// The places of the real cameras among these devices: those that look to the front first, otherwise in the given order.
+pub fn front_first(devices: Vec<Device>) -> Vec<u64> {
+    let places: Vec<u64> = Vec.new()
+    for front in [true, false] {
+        for i in 0..devices.len() {
+            if devices[i].camera && devices[i].front == front { places.push(i) }
+        }
+    }
+    places
 }
 
 pub fn Device.read(d: [u8; 256]) -> Device {
