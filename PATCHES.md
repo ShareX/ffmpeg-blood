@@ -19,8 +19,12 @@ Check this list against the branch: `git log --no-merges b4c3cc8d..sharex`.
 | # | Where | What was wrong | Our issue | Commits | Upstream |
 |---|---|---|---|---|---|
 | 1 | `libs/hevc/intra.blood` | With Blood 0.0.25 a program for Windows that holds the H.265 decoder as `hevcenc` uses it does not link (`__udivti3`). The test "the decoder of this repository gets the encoder's own pictures of a page that is scrolled" shows it | Issues are off on the fork | `6892abe`, `95feeb5` | [alecharmon/smear#94](https://github.com/alecharmon/smear/pull/94), open. Drop it once upstream has it, or once Blood 0.0.26 is pinned |
-| 2 | `libs/{mp4,mkv,h264,hevc,vp9,av1}` | A project that fetches these libraries also checked the command and the fuzzer inside them, and a fetched package may not wire `std.sys.Host`. A plain `blood check` or `blood lint` of that project shows it | Issues are off on the fork | `4edc936` | Pull request to follow |
-| 3 | `package.blood` of `mp4`, `mkv` and of every package that depends on them | `mp4` and `mkv` did not allow the `.Scheduler` their threaded functions need, so a project that fetches them could not grant it, and every `blood lint` and plain `blood check` there was refused | Issues are off on the fork | `b82fb26` | Pull request to follow |
+| 2 | `libs/{mp4,mkv,h264,hevc,vp9,av1}` | A project that fetches these libraries also checked the command and the fuzzer inside them, and a fetched package may not wire `std.sys.Host`. A plain `blood check` or `blood lint` of that project shows it | Issues are off on the fork | `4edc936` | [alecharmon/smear#102](https://github.com/alecharmon/smear/pull/102), open, with patch 3 |
+| 3 | `package.blood` of `mp4`, `mkv` and of every package that depends on them | `mp4` and `mkv` did not allow the `.Scheduler` their threaded functions need, so a project that fetches them could not grant it, and every `blood lint` and plain `blood check` there was refused | Issues are off on the fork | `b82fb26` | [alecharmon/smear#102](https://github.com/alecharmon/smear/pull/102), open, with patch 2 |
+| 4 | `libs/{h264,hevc,vp9,av1}/decoder.blood` | `Video.next` went on through pictures that are never shown without looking at anything, so a caller could not cancel. `Video.next_unless` takes the caller's stop flag | Issues are off on the fork | `79a2700` | Not offered: it adds a public function, which needs the owner's yes |
+| 5 | `libs/{hevc,vp9,av1}` | Only H.264 told the matrix and the range that the video names. H.265, VP9 and AV1 pictures now carry `look.matrix` and `look.full` too | Issues are off on the fork | `79058b2` | Not offered: it adds public fields, which needs the owner's yes |
+
+`a62f851` and its revert `a16b3fa` also show in the `git log` check below. Together they change nothing; patch 3 took their place.
 
 ## Rules
 
@@ -32,4 +36,4 @@ Check this list against the branch: `git log --no-merges b4c3cc8d..sharex`.
 
 ## Checked at this base
 
-Blood 0.0.25, workflow `sharex` (`.github/workflows/sharex.yml`), which runs the tests of the 25 packages in `mp4`, `mkv`, `subs`, `h264`, `hevc`, `vp9`, `av1`, `thumbs`, `jpeg`, `frames`, `webp`, `hls`, `aac`, `mp3`, `opus`, `vorbis`, `flac`, `resample`, `loud`, `gif`, `scale`, `h264enc`, `hevcenc`, `vp9enc` and `av1enc` on Windows x64, Linux x64 and Linux arm64. The other packages of the repository are not checked. The Windows code of the drop-in program (`dropin/`) is not used by any of these packages.
+Blood 0.0.25, workflow `sharex` (`.github/workflows/sharex.yml`), which runs `blood check` (`.github/sharex-check.sh`, also on a project that only fetches the reading libraries) and the tests of the 25 packages in `mp4`, `mkv`, `subs`, `h264`, `hevc`, `vp9`, `av1`, `thumbs`, `jpeg`, `frames`, `webp`, `hls`, `aac`, `mp3`, `opus`, `vorbis`, `flac`, `resample`, `loud`, `gif`, `scale`, `h264enc`, `hevcenc`, `vp9enc` and `av1enc` on Windows x64, Linux x64 and Linux arm64. The other packages of the repository are not checked. The Windows code of the drop-in program (`dropin/`) is not used by any of these packages.
