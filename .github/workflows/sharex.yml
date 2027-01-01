@@ -12,6 +12,28 @@ concurrency:
   group: sharex-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/sharex' }}
 jobs:
+  check:
+    name: blood check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # The whole history, so that the trial project can fetch the present commit from this checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Blood 0.0.25
+        shell: bash
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/blood-0.0.25-linux-x86_64.tar.gz"
+          curl -fsSL --retry 3 -o "$file" https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz
+          echo "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84  $file" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$file" -C "$RUNNER_TEMP/blood"
+          dirname "$(find "$RUNNER_TEMP/blood" -type f -name blood | head -n 1)" >> "$GITHUB_PATH"
+      - name: Check
+        run: .github/sharex-check.sh
   test:
     name: ${{ matrix.system.name }} (${{ matrix.packages.name }})
     runs-on: ${{ matrix.system.runner }}
