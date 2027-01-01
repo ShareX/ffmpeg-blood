@@ -18,7 +18,7 @@ Check this list against the branch: `git log --no-merges b4c3cc8d..sharex`.
 
 | # | Where | What was wrong | Our issue | Commits | Upstream |
 |---|---|---|---|---|---|
-| 1 | `libs/hevc/intra.blood` | With Blood 0.0.25 a program for Windows that holds the H.265 decoder as `hevcenc` uses it does not link (`__udivti3`). The test "the decoder of this repository gets the encoder's own pictures of a page that is scrolled" shows it | Issues are off on the fork | `6892abe`, `95feeb5` | Pull request to follow. Drop it once Blood 0.0.26 is pinned |
+| 1 | `libs/hevc/intra.blood` | With Blood 0.0.25 a program for Windows that holds the H.265 decoder as `hevcenc` uses it does not link (`__udivti3`). The test "the decoder of this repository gets the encoder's own pictures of a page that is scrolled" shows it | Issues are off on the fork | `6892abe`, `95feeb5` | [alecharmon/smear#94](https://github.com/alecharmon/smear/pull/94), open. Drop it once upstream has it, or once Blood 0.0.26 is pinned |
 
 ## Rules
 
