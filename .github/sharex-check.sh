@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Runs `blood check` on the repository, and on an empty project that fetches the reading libraries from it at the present commit, as
-# ShareX Blood does. Only the second one shows what a fetched package may not have or do (patches 2 and 3 in PATCHES.md).
+# Runs `blood check` on the repository, and `blood check` and `blood lint` on an empty project that fetches the libraries ShareX
+# Blood uses at the present commit. Only the second shows what a fetched package may not have or do (patches 2, 3 and 6 to 8 in
+# PATCHES.md).
 # Used by .github/workflows/sharex.yml. Set BLOOD_STORE to choose the store.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -13,14 +14,18 @@ trap 'rm -rf "$project"' EXIT
 rev="$(git rev-parse HEAD)"
 caps="[.Env, .Fs, .Scheduler, .Stdio]"
 {
-  printf 'Package {\n    name: "consumer"\n    src: "."\n    caps: %s\n    deps: [\n' "$caps"
-  for p in mp4 mkv h264 hevc vp9 av1; do
-    printf '        Dep { name: "%s", caps: %s, source: .Git { url: "file://%s", rev: "%s", path: "libs/%s" } }\n' "$p" "$caps" "$root" "$rev" "$p"
+  printf 'Package {\n    name: "consumer"\n    src: "."\n    caps: [.Env, .Fs, .Scheduler, .Stdio, .Process]\n    deps: [\n'
+  for p in mp4 mkv h264 hevc vp9 av1 h264enc hevcenc vp9enc av1enc aac opus mp3 gif webp frames scale resample hls; do
+    mine="$caps"
+    # The manifests of these two ask for .Process as well.
+    case "$p" in hevcenc|av1enc) mine="[.Env, .Fs, .Scheduler, .Stdio, .Process]" ;; esac
+    printf '        Dep { name: "%s", caps: %s, source: .Git { url: "file://%s", rev: "%s", path: "libs/%s" } }\n' "$p" "$mine" "$root" "$rev" "$p"
   done
-  printf '    ]\n    grants: [Grant { via: ["mkv", "subs"], caps: %s }]\n}\n' "$caps"
+  printf '    ]\n    grants: [\n        Grant { via: ["mkv", "subs"], caps: %s }\n        Grant { via: ["aac", "loud"], caps: %s }\n    ]\n}\n' "$caps" "$caps"
 } > "$project/package.blood"
 printf '/// Only here so that there is something to check.\nnamespace consumer\n\npub fn nothing() -> u64 { 0 }\n' > "$project/consumer.blood"
 cd "$project"
 export BLOOD_PKG_ALLOW_LOCAL=1
 blood pkg lock
 blood --db "$project/store" check
+blood --db "$project/store" lint
