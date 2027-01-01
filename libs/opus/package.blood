@@ -2,7 +2,6 @@
 Package {
     name: "opus"
     version: "0.1.0"
-    entry: "opus.main"
     deps: [
         Dep { name: "loud", caps: [.Fs, .Stdio, .Env] },
         Dep { name: "mkv", caps: [.Fs, .Stdio, .Env, .Scheduler] },

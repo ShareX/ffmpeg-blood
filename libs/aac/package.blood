@@ -2,7 +2,6 @@
 Package {
     name: "aac"
     version: "0.1.0"
-    entry: "aac.main"
     deps: [
         Dep { name: "loud", caps: [.Fs, .Stdio, .Env] },
         Dep { name: "mp4", caps: [.Fs, .Stdio, .Env, .Scheduler] },
