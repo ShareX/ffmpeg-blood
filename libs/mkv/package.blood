@@ -1,7 +1,6 @@
 /// Reads MKV and WebM, remuxes to MP4, and writes WebM headers, clusters and cues.
 Package {
     name: "mkv"
-    entry: "mkv.fuzz.main"
     caps: [.Fs, .Stdio, .Env]
     test_caps: [.Fs, .Stdio, .Env, .Scheduler]
     deps: [

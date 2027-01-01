@@ -1,0 +1,9 @@
+// FORK PATCH: #2. The command is a package of its own, so that a project that fetches the library does not check it.
+Package {
+    name: "vp9.cli"
+    entry: "vp9.cli.main"
+    deps: [
+        Dep { name: "vp9", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+    ]
+    caps: [.Fs, .Stdio, .Env, .Scheduler]
+}
