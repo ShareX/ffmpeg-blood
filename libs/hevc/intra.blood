@@ -445,6 +445,12 @@ priv fn smooth(mut p: [i16; 176], n: u64, strong: bool, bits: u64) {
     }
 }
 
+// FORK PATCH: #1. With every write of `plain_intra` in line, Blood 0.0.25 makes it divide 128-bit numbers, and a program for Windows
+// then asks for `__udivti3`, which no library there has. The edge filter writes through a call of its own, which ends that and costs
+// little: it runs for the exactly upright and level modes only.
+@inline(never)
+priv fn put_apart<D: Depth>(mut out: [u8], at: u64, x: i32) { D.put(mut out, at, x) }
+
 /// Planar, DC and angular prediction as the standard writes them (8.4.4.2.4 to 8.4.4.2.6). Samples of a row are `gap` apart. `luma` turns
 /// on the smoothing at the edges.
 @overflow(wrap)
@@ -503,9 +509,9 @@ pub fn plain_intra<D: Depth>(p: [i16; 176], log: u64, mode: u64, luma: bool, bit
         let corner = p[CORNER].to_i32()
         for i in 0..n {
             if upright {
-                D.put(mut out, at + i * line, std.num.clamp(p[up].to_i32() + ((p[CORNER - 1 - i].to_i32() - corner) >> 1), 0, most))
+                put_apart<D>(mut out, at + i * line, std.num.clamp(p[up].to_i32() + ((p[CORNER - 1 - i].to_i32() - corner) >> 1), 0, most))
             } else {
-                D.put(mut out, at + i * gap, std.num.clamp(p[CORNER - 1].to_i32() + ((p[up + i].to_i32() - corner) >> 1), 0, most))
+                put_apart<D>(mut out, at + i * gap, std.num.clamp(p[CORNER - 1].to_i32() + ((p[up + i].to_i32() - corner) >> 1), 0, most))
             }
         }
     }
