@@ -25,6 +25,9 @@ pub fn Queue.prepare(mut q: Queue, api: capture.Api, look: capture.Look) needs {
     q.told.push_linear(Shared.own(capture.PLANES * capture.PLANE_BYTES)?)
 }
 
+/// The interface that [[Queue.prepare]] was given.
+pub fn Queue.api(q: Queue) -> capture.Api { q.api }
+
 /// The number of buffers.
 pub fn Queue.len(q: Queue) -> u64 { q.skips.len() }
 

@@ -25,16 +25,25 @@ priv fn word(d: [u8; 256], at: u64) -> u64 { std.bytes.load_u32_le(d, at).to_u64
 priv fn put(mut d: [u8; 256], at: u64, v: u64) { for i in 0..4u64 { d[at + i] = (v >> (8 * i)).to_u8() } }
 
 /// What a device says about itself.
-pub struct Device { pub name: str, pub camera: bool, pub why: str }
+pub struct Device {
+    pub name: str
+    pub camera: bool
+    pub why: str
+    /// Which interface its pictures come through. With both, the single one is used.
+    pub api: Api = .Single
+}
 
 pub fn Device.read(d: [u8; 256]) -> Device {
     // The abilities of this one node, if the driver tells them apart from those of the whole device.
     let whole = word(d, 84)
     let own = if whole & 0x8000_0000 != 0 { word(d, 88) } else { whole }
     let name = clean(d[16..48])
-    if own & 1 == 0 { return Device { name, camera: false, why: if own & 0x1000 != 0 { "its pictures come in several planes, which is not supported" } else { "it gives no pictures" } } }
-    if own & 0x400_0000 == 0 { return Device { name, camera: false, why: "it cannot share its buffers" } }
-    Device { name, camera: true, why: "" }
+    // `V4L2_CAP_VIDEO_M2M` and `..._MPLANE`: decoders, encoders and JPEG units take pictures in as well and are no cameras.
+    if own & 0xC000 != 0 { return Device { name, camera: false, why: "it converts pictures and takes none" } }
+    if own & 0x1001 == 0 { return Device { name, camera: false, why: "it gives no pictures" } }
+    let api: Api = if own & 1 != 0 { .Single } else { .Multi }
+    if own & 0x400_0000 == 0 { return Device { name, camera: false, why: "it cannot share its buffers", api } }
+    Device { name, camera: true, why: "", api }
 }
 
 /// Asks for format number `i`.

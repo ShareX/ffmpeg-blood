@@ -4,7 +4,7 @@ namespace capture.cli
 pub linear struct Webcam {
     priv fd: std.os.Fd
     priv poller: std.sys.Poller
-    priv buffers: Vec<capture.border.Shared>
+    priv queue: capture.border.Queue
     pub name: str
     pub look: capture.Look
     pub rate: u64
@@ -20,13 +20,13 @@ priv fn trouble(what: str, code: i32) -> capture.Bad {
 priv const BUFFERS: u64 = 4
 
 /// The formats that a camera has and that can be used, the best first.
-priv fn formats(fd: std.os.Fd) -> Vec<(u64, u64)> needs { capture.border.Kernel } {
+priv fn formats(fd: std.os.Fd, api: capture.Api) -> Vec<(u64, u64)> needs { capture.border.Kernel } {
     let out: Vec<(u64, u64)> = []
     for i in 0..64u64 {
-        let d = capture.ask_format(i)
+        let d = api.ask_format(i)
         if capture.border.call(fd, capture.LIST_FORMATS, mut d) != 0 { break }
         let code = capture.format_code(d)
-        if capture.kind_of(code) is .Some((_, place)) { out.push((place, code)) }
+        if api.kind_of(code) is .Some((_, place)) { out.push((place, code)) }
     }
     out.sort_by { a, b => a.0.cmp(b.0) }
     out
@@ -56,7 +56,7 @@ pub fn Webcam.open(path: str, wish: Option<(u64, u64)>, rate: Option<(u64, u64)>
         }
     }
     let nothing = capture.Look { kind: .Grey, code: 0, width: 0, height: 0, line: 0, size: 0, hd: false, full: false }
-    let c = Webcam { fd: move fd, poller: move poller, buffers: Vec.new_linear(), name: "", look: nothing, rate: 30, per: 1, running: false }
+    let c = Webcam { fd: move fd, poller: move poller, queue: capture.border.Queue.new(), name: "", look: nothing, rate: 30, per: 1, running: false }
     let r = try c.start(wish, rate, format)
     if r is .Err(capture.Bad { why }) {
         c.close()
@@ -71,12 +71,13 @@ priv fn Webcam.start(mut c: Webcam, wish: Option<(u64, u64)>, rate: Option<(u64,
     let device = capture.Device.read(d)
     if !device.camera { fail capture.Bad { why: "'${device.name}' cannot be recorded: ${device.why}" } }
     c.name = device.name.clone()
-    let now = capture.wish_format(0, 0, 0)
+    let api = device.api
+    let now = api.wish_format(0, 0, 0)
     let code = capture.border.call(c.fd, capture.GET_FORMAT, mut now)
     if code != 0 { fail trouble("say what its pictures are like", code) }
     let (width, height) = wish ?? (std.bytes.load_u32_le(now, 8).to_u64(), std.bytes.load_u32_le(now, 12).to_u64())
     let choice: u64 = 0
-    let all = formats(c.fd)
+    let all = formats(c.fd, api)
     for (_, code) in all {
         if format != "" {
             if capture.letters(code) == format { choice = code }
@@ -97,30 +98,30 @@ priv fn Webcam.start(mut c: Webcam, wish: Option<(u64, u64)>, rate: Option<(u64,
         }
     }
     if choice == 0 { fail capture.Bad { why: if format != "" { "the camera has no format '$format' that can be used" } else { "the camera has no format that can be used" } } }
-    d = capture.wish_format(choice, width, height)
+    d = api.wish_format(choice, width, height)
     code = capture.border.call(c.fd, capture.SET_FORMAT, mut d)
     if code != 0 { fail trouble("take the format ${capture.letters(choice)}", code) }
-    c.look = capture.Look.read(d)?
+    c.look = api.look(d)?
     let (a, b): (u64, u64) = rate ?? (30, 1)
-    d = capture.wish_rate(a, b)
+    d = api.wish_rate(a, b)
     // Not every camera lets its rate be set. Then the wish stands, and the times of the pictures say how it really is.
     let real: Option<(u64, u64)> = if capture.border.call(c.fd, capture.SET_RATE, mut d) == 0 { capture.rate_of(d) } else { .None }
     let (x, y) = real ?? (a, b)
     let (x, y) = capture.simple_rate(x, y)
     c.rate = x
     c.per = y
-    d = capture.wish_buffers(BUFFERS)
+    d = api.wish_buffers(BUFFERS)
     code = capture.border.call(c.fd, capture.ASK_BUFFERS, mut d)
     if code != 0 { fail trouble("share its buffers", code) }
     let count = capture.buffer_count(d)
     if count < 2 || count > 32 { fail capture.Bad { why: "the camera offers $count buffers" } }
+    c.queue.prepare(api, c.look)?
     for i in 0..count {
-        d = capture.buffer(i)
+        d = c.queue.ask(i)
         code = capture.border.call(c.fd, capture.WHERE_BUFFER, mut d)
         if code != 0 { fail trouble("say where its buffers are", code) }
-        let (at, size) = capture.buffer_place(d)
-        c.buffers.push_linear(capture.border.Shared.of_device(c.fd, at, size)?)
-        d = capture.buffer(i)
+        c.queue.keep(c.fd, d)?
+        d = c.queue.ask(i)
         code = capture.border.call(c.fd, capture.GIVE_BUFFER, mut d)
         if code != 0 { fail trouble("take its buffers", code) }
     }
@@ -131,8 +132,7 @@ priv fn Webcam.start(mut c: Webcam, wish: Option<(u64, u64)>, rate: Option<(u64,
 
 /// Starts or stops the pictures.
 priv fn Webcam.run(mut c: Webcam, on: bool) needs { capture.border.Kernel } fails { capture.Bad } {
-    let d: [u8; 256] = [0; 256]
-    d[0] = 1
+    let d = c.queue.api().stream()
     let code = capture.border.call(c.fd, if on { capture.START } else { capture.STOP }, mut d)
     if code != 0 { fail trouble(if on { "start" } else { "stop" }, code) }
     c.running = on
@@ -144,13 +144,12 @@ priv fn is_gone(code: i32) -> bool { code == 19 || code == 6 || code == 9 }
 /// Stops the camera, hands it all buffers again and starts it, after an error or a long silence. True if it runs. Fails only if it is gone.
 priv fn Webcam.again(mut c: Webcam) -> bool needs { capture.border.Kernel } fails { capture.Bad } {
     let _ = try c.run(false)
-    for i in 0..c.buffers.len() {
-        let d = capture.buffer(i)
+    for i in 0..c.queue.len() {
+        let d = c.queue.ask(i)
         let code = capture.border.call(c.fd, capture.GIVE_BUFFER, mut d)
         if is_gone(code) { fail trouble("take its buffers", 19) }
     }
-    let d: [u8; 256] = [0; 256]
-    d[0] = 1
+    let d = c.queue.api().stream()
     let code = capture.border.call(c.fd, capture.START, mut d)
     if is_gone(code) { fail trouble("start", 19) }
     c.running = code == 0
@@ -159,8 +158,8 @@ priv fn Webcam.again(mut c: Webcam) -> bool needs { capture.border.Kernel } fail
 
 pub fn Webcam.close(move c: Webcam) needs { std.sys.Fs, std.sys.Poll, capture.border.Kernel } {
     if c.running { let _ = try c.run(false) }
-    let Webcam { fd, poller, buffers, .. } = move c
-    buffers.drain_with { move b => b.close() }
+    let Webcam { fd, poller, queue, .. } = move c
+    queue.close()
     let _ = try std.sys.Poll.close(mut poller)
     std.sys.Fs.close_quiet(move fd)
 }
@@ -179,7 +178,7 @@ pub fn Webcam.watch(mut c: Webcam, studio: capture.Studio, start: u64, over: std
 }
 
 /// Copies the start of a buffer. (Written into the loop, this call is refused by Blood 0.0.25: "FillOccupied".)
-priv fn Webcam.fetch(c: Webcam, i: u64, n: u64, mut raw: Vec<u8>) -> bool needs { capture.border.Kernel } { c.buffers[i].read(0, mut raw.slice_mut(0, n)) }
+priv fn Webcam.fetch(c: Webcam, i: u64, n: u64, mut raw: Vec<u8>) -> bool needs { capture.border.Kernel } { c.queue.read(i, mut raw.slice_mut(0, n)) }
 
 /// Takes pictures until `over`. Only a camera that is gone ends this. One that is silent, sends damaged pictures or gives errors is waited for; meanwhile its
 /// last picture is recorded again every second, so that the file goes on.
@@ -234,7 +233,7 @@ priv fn Webcam.watching(mut c: Webcam, studio: capture.Studio, start: u64, over:
         // Short waits, because the end can still be moved.
         let n = std.sys.Poll.wait(mut c.poller, mut events, .Some(std.num.min(end.saturating_sub(now), 100_000_000))) catch { e => fail capture.Bad { why: "cannot wait for the camera: ${e.kind}" } }
         if n == 0 { continue }
-        let d = capture.buffer(0)
+        let d = c.queue.ask(0)
         let code = capture.border.call(c.fd, capture.TAKE_BUFFER, mut d)
         if is_gone(code) { fail trouble("give a picture", 19) }
         if code != 0 {
@@ -247,8 +246,7 @@ priv fn Webcam.watching(mut c: Webcam, studio: capture.Studio, start: u64, over:
             std.sys.Clock.sleep(std.time.nanos(REST))
             continue
         }
-        let first = std.bytes.load_u32_le(d, 0).to_u64()
-        let read = try capture.Taken.read(d, c.buffers.len(), c.buffers[first % c.buffers.len()].size())
+        let read = try c.queue.taken(d)
         let t = match read {
             .Ok(t) => t
             .Err(_) => {
@@ -293,7 +291,7 @@ priv fn Webcam.watching(mut c: Webcam, studio: capture.Studio, start: u64, over:
             }
             if !good { seen.lost += 1 }
         }
-        d = capture.buffer(t.index)
+        d = c.queue.ask(t.index)
         code = capture.border.call(c.fd, capture.GIVE_BUFFER, mut d)
         if is_gone(code) { fail trouble("take a buffer back", 19) }
         if code != 0 { restart = true }
@@ -315,7 +313,7 @@ pub fn cameras() -> Vec<str> needs { std.sys.Fs, capture.border.Kernel } {
             let device = capture.Device.read(d)
             out.push(if device.camera { "  $path  ${device.name}" } else { "  $path  ${device.name}: ${device.why}" })
             if device.camera {
-                for (_, code) in formats(fd) {
+                for (_, code) in formats(fd, device.api) {
                     let names: Vec<str> = [s.show() for s in sizes(fd, code)]
                     out.push("      ${capture.letters(code)}  ${std.text.join(names, ", ")}")
                 }

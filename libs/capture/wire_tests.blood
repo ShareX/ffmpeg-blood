@@ -199,6 +199,18 @@ test "a camera's answers, and what a driver must not say" {
     assert device.camera && device.name == "Cam"
     put32(mut d, 88, 0x0520_0002)
     assert !Device.read(d).camera
+    // Several planes only, both interfaces, and the two kinds of converter.
+    put32(mut d, 88, 0x0420_1000)
+    let planar = Device.read(d)
+    assert planar.camera && planar.api == .Multi
+    put32(mut d, 88, 0x0420_1001)
+    assert Device.read(d).api == .Single
+    for converter in [0x0420_4000u64, 0x0420_8000] {
+        put32(mut d, 88, converter)
+        assert !Device.read(d).camera
+    }
+    put32(mut d, 88, 0x0020_1000)
+    assert !Device.read(d).camera
     let yuyv = 0x5659_5559u64
     assert letters(yuyv) == "YUYV"
     assert kind_of(yuyv) is .Some((.Yuyv, _))
