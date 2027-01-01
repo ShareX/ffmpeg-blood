@@ -1,11 +1,10 @@
 /// Reads MKV and WebM, remuxes to MP4, and writes WebM headers, clusters and cues.
 Package {
     name: "mkv"
-    // FORK PATCH: #3. The functions that write or read with threads need .Scheduler.
-    caps: [.Fs, .Stdio, .Env, .Scheduler]
+    caps: [.Fs, .Stdio, .Env]
     test_caps: [.Fs, .Stdio, .Env, .Scheduler]
     deps: [
-        Dep { name: "mp4", caps: [.Fs, .Stdio, .Env, .Scheduler] }
-        Dep { name: "subs", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+        Dep { name: "mp4", caps: [.Fs, .Stdio, .Env] }
+        Dep { name: "subs", caps: [.Fs, .Stdio, .Env] }
     ]
 }

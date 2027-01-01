@@ -1,7 +1,6 @@
 /// Decodes VP9 video, 4:2:0, from WebM, Matroska, MP4 and IVF files to raw pictures.
-// FORK PATCH: #3. mp4 and mkv need .Scheduler from whoever depends on them.
 Package {
     name: "vp9"
     caps: [.Fs, .Stdio, .Env, .Scheduler]
-    deps: [Dep { name: "mp4", caps: [.Fs, .Stdio, .Env, .Scheduler] }, Dep { name: "mkv", caps: [.Fs, .Stdio, .Env, .Scheduler] }]
+    deps: [Dep { name: "mp4", caps: [.Fs, .Stdio, .Env] }, Dep { name: "mkv", caps: [.Fs, .Stdio, .Env] }]
 }
