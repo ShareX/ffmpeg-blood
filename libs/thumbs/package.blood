@@ -4,7 +4,7 @@ Package {
     entry: "thumbs.cli.main"
     caps: [.Fs, .Stdio, .Env, .Scheduler]
     deps: [
-        Dep { name: "mp4", caps: [.Fs, .Stdio, .Env] },
+        Dep { name: "mp4", caps: [.Fs, .Stdio, .Env, .Scheduler] },
         Dep { name: "h264", caps: [.Fs, .Stdio, .Env, .Scheduler] },
         Dep { name: "jpeg", caps: [.Fs, .Stdio, .Env, .Scheduler] },
         Dep { name: "frames", caps: [.Fs, .Stdio, .Env, .Scheduler] },

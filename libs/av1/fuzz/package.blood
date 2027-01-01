@@ -4,7 +4,7 @@ Package {
     entry: "av1.fuzz.main"
     deps: [
         Dep { name: "av1", caps: [.Fs, .Stdio, .Env, .Scheduler] }
-        Dep { name: "mp4", caps: [.Fs, .Stdio, .Env] }
+        Dep { name: "mp4", caps: [.Fs, .Stdio, .Env, .Scheduler] }
     ]
     caps: [.Fs, .Stdio, .Env, .Scheduler]
 }

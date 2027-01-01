@@ -4,7 +4,7 @@ Package {
     entry: "h264.fuzz.main"
     deps: [
         Dep { name: "h264", caps: [.Fs, .Stdio, .Env, .Scheduler] }
-        Dep { name: "mp4", caps: [.Fs, .Stdio, .Env] }
+        Dep { name: "mp4", caps: [.Fs, .Stdio, .Env, .Scheduler] }
     ]
     caps: [.Fs, .Stdio, .Env, .Scheduler]
 }

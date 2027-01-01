@@ -3,8 +3,8 @@ Package {
     name: "mkv.fuzz"
     entry: "mkv.fuzz.main"
     deps: [
-        Dep { name: "mkv", caps: [.Fs, .Stdio, .Env] }
-        Dep { name: "mp4", caps: [.Fs, .Stdio, .Env] }
+        Dep { name: "mkv", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+        Dep { name: "mp4", caps: [.Fs, .Stdio, .Env, .Scheduler] }
     ]
     caps: [.Fs, .Stdio, .Env, .Scheduler]
 }

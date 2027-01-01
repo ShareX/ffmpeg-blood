@@ -3,7 +3,7 @@ Package {
     name: "mp4.fuzz"
     entry: "mp4.fuzz.main"
     deps: [
-        Dep { name: "mp4", caps: [.Fs, .Stdio, .Env] }
+        Dep { name: "mp4", caps: [.Fs, .Stdio, .Env, .Scheduler] }
     ]
     caps: [.Fs, .Stdio, .Env, .Scheduler]
 }
