@@ -1,0 +1,128 @@
+/// The multi-planar interface of "Video for Linux API" (the kernel's documentation, "Single- and multi-planar APIs"; structures
+/// `v4l2_pix_format_mplane`, `v4l2_plane` and `v4l2_buffer` on machines with 64 bits), beside the single-planar one. Taken from it
+/// are NV12 in one plane and NV12M in two. Nothing here calls the kernel.
+namespace capture
+
+/// Which of the two interfaces a device has.
+@derive(Copy, Eq)
+pub enum Api { Single, Multi }
+
+/// The most planes that a buffer can have, and the size of what says where one is.
+pub const PLANES: u64 = 8
+pub const PLANE_BYTES: u64 = 64
+
+/// NV12 in one plane and in two, by their four letters.
+const NV12: u64 = 0x3231_564E
+const NV12M: u64 = 0x3231_4D4E
+
+priv fn word32(d: [u8; 256], at: u64) -> u64 { std.bytes.load_u32_le(d, at).to_u64() }
+
+priv fn put32_at(mut d: [u8; 256], at: u64, v: u64) { for i in 0..4u64 { d[at + i] = (v >> (8 * i)).to_u8() } }
+
+/// The number of the kind of buffers: `V4L2_BUF_TYPE_VIDEO_CAPTURE` or `..._MPLANE`.
+fn Api.number(a: Api) -> u64 { if a == .Single { 1 } else { 9 } }
+
+priv fn Api.typed(a: Api, d: [u8; 256], at: u64) -> [u8; 256] {
+    let out = d
+    put32_at(mut out, at, a.number())
+    out
+}
+
+pub fn Api.ask_format(a: Api, i: u64) -> [u8; 256] { a.typed(ask_format(i), 4) }
+
+/// The kind of a format, if it can be used, and how much it is liked.
+pub fn Api.kind_of(a: Api, code: u64) -> Option<(Kind, u64)> {
+    if a == .Single { return kind_of(code) }
+    if code == NV12 { return .Some((.Nv12, 0)) }
+    if code == NV12M { return .Some((.Nv12, 1)) }
+    .None
+}
+
+pub fn Api.wish_format(a: Api, code: u64, width: u64, height: u64) -> [u8; 256] { a.typed(wish_format(code, width, height), 0) }
+
+pub fn Api.wish_rate(a: Api, rate: u64, per: u64) -> [u8; 256] { a.typed(wish_rate(rate, per), 0) }
+
+pub fn Api.wish_buffers(a: Api, n: u64) -> [u8; 256] { a.typed(wish_buffers(n), 4) }
+
+/// What `START` and `STOP` take.
+pub fn Api.stream(a: Api) -> [u8; 256] {
+    let d: [u8; 256] = [0; 256]
+    put32_at(mut d, 0, a.number())
+    d
+}
+
+/// Speaks of buffer `i`. With several planes, `planes` is the address of room for [[PLANES]] times [[PLANE_BYTES]] bytes, where the
+/// driver says where they are.
+pub fn Api.buffer(a: Api, i: u64, planes: u64) -> [u8; 256] {
+    let d = a.typed(buffer(i), 4)
+    if a == .Multi {
+        put32_at(mut d, 64, planes & 0xFFFF_FFFF)
+        put32_at(mut d, 68, planes >> 32)
+        put32_at(mut d, 72, PLANES)
+    }
+    d
+}
+
+/// What the pictures will really be like. Whatever the planes, they are laid out as one: rows of `line` bytes, brightness first.
+pub fn Api.look(a: Api, d: [u8; 256]) -> Look fails { Bad } {
+    if a == .Single { return Look.read(d)? }
+    let (width, height, code, field) = (word32(d, 8), word32(d, 12), word32(d, 16), word32(d, 20))
+    if code != NV12 && code != NV12M { fail Bad { why: "the camera sends pictures of the kind '${letters(code)}', which is not supported" } }
+    if width < 16 || height < 16 || width > 16384 || height > 16384 || width % 2 != 0 || height % 2 != 0 {
+        fail Bad { why: "the camera sends pictures of ${width}x$height, which cannot be encoded" }
+    }
+    if field > 1 { fail Bad { why: "the camera sends fields and not whole pictures, which is not supported" } }
+    let planes = d[188].to_u64()
+    let wanted: u64 = if code == NV12 { 1 } else { 2 }
+    if planes != wanted { fail Bad { why: "the camera sends '${letters(code)}' in $planes planes" } }
+    let line = std.num.max(word32(d, 32), width)
+    let colour_line = if planes == 2 { std.num.max(word32(d, 52), width) } else { line }
+    if line > 16384 * 4 || colour_line > 16384 * 4 { fail Bad { why: "the camera says that a row has ${std.num.max(line, colour_line)} bytes" } }
+    let size = Kind.Nv12.size(line, height)
+    if size > MOST_PICTURE { fail Bad { why: "the camera says that a picture has $size bytes" } }
+    let (space, matrix, range) = (word32(d, 24), d[190].to_u64(), d[191].to_u64())
+    Look { kind: .Nv12, code, width, height, line, size, hd: matrix == 2 || (matrix == 0 && space == 3), full: range == 1, planes, colour_line }
+}
+
+/// One plane of a buffer, as the driver describes it.
+@derive(Copy)
+pub struct Plane {
+    /// Where it is to be found, and how long it is.
+    pub at: u64
+    pub length: u64
+    /// Bytes that hold the picture, and how many stand before it.
+    pub used: u64
+    pub skip: u64
+}
+
+pub fn Plane.read(d: [u8; 64]) -> Plane {
+    let length = std.bytes.load_u32_le(d, 4).to_u64()
+    let end = std.num.min(std.bytes.load_u32_le(d, 0).to_u64(), length)
+    let skip = std.num.min(std.bytes.load_u32_le(d, 16).to_u64(), end)
+    Plane { at: std.bytes.load_u32_le(d, 8).to_u64(), length, used: end - skip, skip }
+}
+
+/// Whether the planes of a buffer hold a whole picture.
+pub fn Look.whole(l: Look, planes: [Plane]) -> bool {
+    if planes.len() < l.planes { return false }
+    if l.planes == 1 { return planes[0].used >= l.size }
+    planes[0].used >= l.line * l.height && planes[1].used >= l.colour_line * (l.height / 2 - 1) + l.width
+}
+
+/// Bytes to copy from a plane into the one picture.
+@derive(Copy, Eq)
+pub struct Run { pub plane: u64, pub from: u64, pub to: u64, pub len: u64 }
+
+/// How the planes become one picture of [[Look]]'s `size` bytes. `skip` says how many bytes stand before the picture in each of
+/// the two planes.
+pub fn Look.runs(l: Look, skip: (u64, u64)) -> Vec<Run> {
+    if l.planes == 1 { return [Run { plane: 0, from: skip.0, to: 0, len: l.size }] }
+    let luma = l.line * l.height
+    let out: Vec<Run> = [Run { plane: 0, from: skip.0, to: 0, len: luma }]
+    if l.colour_line == l.line {
+        out.push(Run { plane: 1, from: skip.1, to: luma, len: l.line * (l.height / 2 - 1) + l.width })
+    } else {
+        for y in 0..l.height / 2 { out.push(Run { plane: 1, from: skip.1 + y * l.colour_line, to: luma + y * l.line, len: l.width }) }
+    }
+    out
+}

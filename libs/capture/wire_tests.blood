@@ -235,3 +235,53 @@ test "a camera's answers, and what a driver must not say" {
         if (try Look.read(r)) is .Ok(x) { assert x.size > 0 && x.size <= MOST_PICTURE && x.line >= x.kind.row(x.width) }
     }
 }
+
+test "a camera with several planes: numbers, padded rows, planes that lie" {
+    let d: [u8; 256] = [0; 256]
+    // 1280x720 as NV12M in two planes whose rows are padded, each differently.
+    let nv12m = 0x3231_4D4Eu64
+    for (at, v) in [(0u64, 9u64), (8, 1280), (12, 720), (16, nv12m), (20, 1), (24, 3), (32, 1344), (52, 1408)] { put32(mut d, at, v) }
+    d[188] = 2
+    let l = Api.Multi.look(d)?
+    assert l.kind == .Nv12 && l.planes == 2 && l.line == 1344 && l.colour_line == 1408 && l.size == 1344 * 720 * 3 / 2 && l.hd && !l.full
+    assert Api.Multi.kind_of(nv12m) is .Some((.Nv12, 1))
+    assert Api.Single.kind_of(nv12m) is .None
+    assert Api.Multi.kind_of(0x5659_5559) is .None
+    let runs = l.runs((0, 16))
+    assert runs.len() == 361
+    assert runs[0] == Run { plane: 0, from: 0, to: 0, len: 1344 * 720 }
+    assert runs[360] == Run { plane: 1, from: 16 + 359 * 1408, to: 1344 * 720 + 359 * 1344, len: 1280 }
+    assert runs[360].to + runs[360].len <= l.size
+    let enough: [Plane; 2] = [Plane { at: 0, length: 1_000_000, used: 1344 * 720, skip: 0 }, Plane { at: 0, length: 1_000_000, used: 1408 * 359 + 1280, skip: 0 }]
+    assert l.whole(enough)
+    let short: [Plane; 2] = [enough[0], Plane { at: 0, length: 1_000_000, used: 1408 * 359, skip: 0 }]
+    assert !l.whole(short)
+    for (at, v) in [(8u64, 1281u64), (16, 0x5659_5559), (20, 4), (32, 1 << 30), (52, 1 << 30)] {
+        let g = d
+        put32(mut g, at, v)
+        assert (try Api.Multi.look(g)) is .Err(_)
+    }
+    d[188] = 3
+    assert (try Api.Multi.look(d)) is .Err(_)
+    // The same rows equal: two copies.
+    d[188] = 2
+    put32(mut d, 52, 1344)
+    assert Api.Multi.look(d)?.runs((0, 0)).len() == 2
+    // NV12 in one plane.
+    put32(mut d, 16, 0x3231_564E)
+    d[188] = 1
+    let one = Api.Multi.look(d)?
+    assert one.planes == 1 && one.runs((32, 0))[0] == Run { plane: 0, from: 32, to: 0, len: one.size }
+    // A plane as the driver says it: the bytes in front count as used.
+    let p: [u8; 64] = [0; 64]
+    for (at, v) in [(0u64, 1032u64), (4, 4096), (8, 8192), (16, 32)] { for i in 0..4u64 { p[at + i] = (v >> (8 * i)).to_u8() } }
+    let plane = Plane.read(p)
+    assert plane.at == 8192 && plane.length == 4096 && plane.used == 1000 && plane.skip == 32
+    // The single interface asks as it always did.
+    assert std.slice.eq(Api.Single.ask_format(3), ask_format(3))
+    assert std.slice.eq(Api.Single.wish_format(0x3231_564E, 640, 480), wish_format(0x3231_564E, 640, 480))
+    assert std.slice.eq(Api.Single.wish_rate(30, 1), wish_rate(30, 1))
+    assert std.slice.eq(Api.Single.wish_buffers(4), wish_buffers(4))
+    assert std.slice.eq(Api.Single.buffer(2, 12345), buffer(2))
+    assert Api.Multi.buffer(2, 0x7FFF_0000_1000)[4] == 9 && Api.Multi.buffer(2, 0x7FFF_0000_1000)[72] == 8
+}

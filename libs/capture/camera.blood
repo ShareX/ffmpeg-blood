@@ -112,6 +112,10 @@ pub struct Look {
     pub size: u64
     pub hd: bool
     pub full: bool
+    /// Buffers that a picture is spread over: 2 for NV12M, else 1.
+    pub planes: u64 = 1
+    /// Bytes from one row of colour differences to the next, where they have a plane of their own.
+    pub colour_line: u64 = 0
 }
 
 /// The most bytes that a picture of a camera may have.
