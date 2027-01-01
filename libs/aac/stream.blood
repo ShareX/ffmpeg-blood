@@ -1,0 +1,125 @@
+/// AAC-LC from samples that are handed in as they come, without a WAV file.
+///
+///     let s = aac.Stream.new(48000, 2, 128000)?
+///     for each piece { let parts = s.push(piece)?; ... }
+///     let rest = s.finish()?
+///
+/// Samples are `f32` from -1 to 1, channels in turn. The sound is encoded in parts of 256 frames (262144 samples, 5.5 s at
+/// 48000 Hz), so a part comes out about 6 s behind what goes in, and no more than two parts are held. One thread does the work.
+/// The packets are the same as those of the command for the same sound.
+// FORK PATCH: #11.
+namespace aac
+
+pub struct Stream {
+    priv p: Plan, priv w: Worker
+    /// Samples of each channel from `base` on, at the scale of 16 bits.
+    priv held: Vec<Vec<f32>>, priv base: u64 = 0, priv total: u64 = 0
+    priv next: u64 = 0, priv level: f64, priv done: bool = false
+}
+
+/// Stands for the length while it is not known; above [[MOST_SAMPLES]].
+priv const OPEN: u64 = 1099511627776
+
+/// 44100 or 48000 Hz, 1 or 2 channels, 48000 to 256000 bits a second for all channels together.
+pub fn Stream.new(rate: u64, channels: u64, bitrate: u64) -> Stream fails { Refused } {
+    if rate != 44100 && rate != 48000 { fail Refused { why: "$rate samples per second; 44100 and 48000 are supported" } }
+    if channels < 1 || channels > 2 { fail Refused { why: "$channels channels; 1 and 2 are supported" } }
+    if bitrate < 48000 || bitrate > 256000 { fail Refused { why: "the bit rate must be from 48000 to 256000" } }
+    let p = Plan.new(rate, channels, OPEN, bitrate, Knobs.new(bitrate / channels))
+    let w = Worker.new(p)
+    let level = p.usual_level()
+    let held: Vec<Vec<f32>> = []
+    for _ in 0..channels { held.push([]) }
+    Stream { p: move p, w: move w, held: move held, level }
+}
+
+/// The AudioSpecificConfig, which a container stores once.
+pub fn Stream.config(s: Stream) -> [u8; 2] {
+    let v = (2u64 << 11) | (s.p.rate_index << 7) | (s.p.channels << 3)
+    [(v >> 8).to_u8(), (v & 255).to_u8()]
+}
+
+/// Hands in samples, channels in turn; any number of whole samples. Returns the parts that are ready: their packets hold 1024
+/// samples each. The first packet of all only prepares the second, so a container leaves its 1024 samples out.
+pub fn Stream.push(mut s: Stream, samples: [f32]) -> Vec<Made> fails { Refused } {
+    let n = s.p.channels
+    if s.done { fail Refused { why: "the stream is finished" } }
+    if samples.len() % n != 0 { fail Refused { why: "a sample of every channel is needed" } }
+    let more = samples.len() / n
+    if s.total + more > MOST_SAMPLES { fail Refused { why: "the sound is longer than $MOST_SAMPLES samples" } }
+    for c in 0..n {
+        for i in 0..more { s.held[c].push(std.f32.clamp(samples[i * n + c], -4.0, 4.0) * 32768.0) }
+    }
+    s.total += more
+    let out: Vec<Made> = []
+    while s.total >= ((s.next + 1) * PART + WING + AFTER) * FRAME { out.push(s.part(false)) }
+    move out
+}
+
+/// Encodes what is left. It may be called at any point: the sound then ends with the samples handed in so far.
+pub fn Stream.finish(mut s: Stream) -> Vec<Made> fails { Refused } {
+    if s.done { fail Refused { why: "the stream is finished" } }
+    if s.total == 0 { fail Refused { why: "there is no sound" } }
+    s.done = true
+    s.p.samples = s.total
+    s.p.frames = s.total / FRAME + (if s.total % FRAME == 0 { 0 } else { 1 }) + 1
+    let count = s.p.frames / PART + (if s.p.frames % PART == 0 { 0 } else { 1 })
+    let out: Vec<Made> = []
+    while s.next < count {
+        let last = s.next + 1 == count
+        out.push(s.part(last))
+    }
+    move out
+}
+
+/// Writes all parts, in order, as an M4A file. Only after [[Stream.finish]]. The caller keeps the parts until here; they are
+/// the encoded sound, not the samples.
+pub fn Stream.write_m4a(move s: Stream, move parts: Vec<Made>, path: str) needs { std.sys.Fs } fails { Refused, mp4.Bad, std.sys.IoError } {
+    if !s.done { fail Refused { why: "call finish first" } }
+    write_movie(s.p, move parts, path)?
+}
+
+priv fn Stream.part(mut s: Stream, last: bool) -> Made {
+    let k = s.next
+    let next = s.p.usual_level()
+    if !last {
+        let first = (k + 1) * PART - WING
+        let frames = std.num.min(s.p.frames - first, 2 * WING)
+        s.take(first, frames)
+        next = joint_level(s.p, frames, mut s.w)
+    }
+    let first = k * PART
+    let frames = std.num.min(s.p.frames - first, PART)
+    s.take(first, frames)
+    let made = encode_part(s.p, frames, k == 0, s.level, next, mut s.w)
+    s.level = next
+    s.next += 1
+    // The next part looks a few frames back.
+    let keep = ((k + 1) * PART - BEFORE) * FRAME
+    if !last && keep > s.base {
+        let gone = keep - s.base
+        for c in 0..s.held.len() {
+            let rest: Vec<f32> = []
+            for i in gone..s.held[c].len() { rest.push(s.held[c][i]) }
+            s.held[c] = move rest
+        }
+        s.base = keep
+    }
+    move made
+}
+
+/// The sound of some frames, and a little around it, into the worker, as the command takes it from its file.
+priv fn Stream.take(mut s: Stream, first: u64, frames: u64) {
+    let lead = BEFORE * FRAME
+    let from = if first * FRAME < lead { 0 } else { first * FRAME - lead }
+    let gap = from + lead - first * FRAME
+    let len = (frames + BEFORE + AFTER) * FRAME
+    let to = std.num.min(from + len - gap, s.total)
+    let n = if to > from { to - from } else { 0 }
+    for c in 0..s.p.channels {
+        let at = c * (PART + BEFORE + AFTER) * FRAME
+        for i in at..at + gap { s.w.sound[i] = 0.0 }
+        for i in 0..n { s.w.sound[at + gap + i] = s.held[c][from - s.base + i] }
+        for i in at + gap + n..at + len { s.w.sound[i] = 0.0 }
+    }
+}

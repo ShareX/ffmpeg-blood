@@ -1,0 +1,69 @@
+// FORK PATCH: #11.
+namespace aac
+
+fn stream_sound(n: u64, channels: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let s: u64 = 7
+    for i in 0..n {
+        for c in 0..channels {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let saw = ((i * (3 + c)) % 200).to_f32() / 400.0 - 0.25
+            // A click now and then, for the short windows.
+            let click: f32 = if i % 9973 < 32 { 0.5 } else { 0.0 }
+            out.push(saw + click + (s >> 56).to_f32() / 4096.0)
+        }
+    }
+    out
+}
+
+fn float_wav(x: Vec<f32>, channels: u64, rate: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    let size = x.len() * 4
+    b.push_str("RIFF")
+    b.push_u32_le((36 + size).to_u32())
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(3)
+    b.push_u16_le(channels.to_u16())
+    b.push_u32_le(rate.to_u32())
+    b.push_u32_le((rate * channels * 4).to_u32())
+    b.push_u16_le((channels * 4).to_u16())
+    b.push_u16_le(32)
+    b.push_str("data")
+    b.push_u32_le(size.to_u32())
+    for i in 0..x.len() { b.push_u32_le(x[i].to_bits()) }
+    b
+}
+
+fn hand_in(move s: Stream, x: Vec<f32>, path: str) needs { std.sys.Fs } fails { Refused, mp4.Bad, std.sys.IoError } {
+    let parts: Vec<Made> = []
+    let at: u64 = 0
+    // Pieces of an odd size, as a recorder hands them in.
+    while at < x.len() {
+        let to = std.num.min(at + 2 * 4411, x.len())
+        for m in move s.push(x.view_of()[at..to])? { parts.push(move m) }
+        at = to
+    }
+    for m in move s.finish()? { parts.push(move m) }
+    s.write_m4a(move parts, path)?
+}
+
+test "stream: samples handed in give the file of the command, also when stopped halfway" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let all = stream_sound(700000, 2)
+        let stem = "aac-stream-${std.perf.now_ns()}"
+        // Three parts, two parts, and less than one frame.
+        for n in [700000u64, 300000, 100] {
+            let x: Vec<f32> = []
+            for i in 0..n * 2 { x.push(all[i]) }
+            let (wav, one, two) = ("$stem.wav", "$stem-command.m4a", "$stem-stream.m4a")
+            std.sys.Fs.write(wav, std.bytes.Bytes.into_vec(float_wav(x.clone(), 2, 48000)))?
+            assert run(["encode", wav.clone(), "--bitrate", "128k", "-o", one.clone()]) == 0
+            hand_in(Stream.new(48000, 2, 128000)?, x, two)?
+            assert std.sys.Fs.read(one)? == std.sys.Fs.read(two)?
+            std.sys.Fs.remove(wav)?
+            std.sys.Fs.remove(one)?
+            std.sys.Fs.remove(two)?
+        }
+    }
+}
