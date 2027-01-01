@@ -65,10 +65,17 @@ pub fn Queue.taken(mut q: Queue, d: [u8; 256]) -> capture.Taken needs { Kernel }
     }
     let t = capture.Taken.read(d, count, 0)?
     let planes: Vec<capture.Plane> = []
-    for p in 0..q.look.planes { planes.push(q.plane(p)) }
+    for p in 0..q.look.planes {
+        // Only what was mapped counts, whatever the driver says now.
+        let plane = q.plane(p)
+        plane.used = std.num.min(plane.used, q.maps[t.index * q.per() + p].size().saturating_sub(plane.skip))
+        planes.push(plane)
+    }
+    // Fewer planes than agreed: what stands there for the others is old.
+    let told = std.bytes.load_u32_le(d, 72).to_u64()
     q.skips[t.index] = (planes[0].skip, if planes.len() > 1 { planes[1].skip } else { 0 })
     let out = t
-    out.used = if q.look.whole(planes.view_of()) { q.look.size } else { 0 }
+    out.used = if told >= q.look.planes && q.look.whole(planes.view_of()) { q.look.size } else { 0 }
     out
 }
 

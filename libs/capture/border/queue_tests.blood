@@ -44,6 +44,14 @@ test "a pretend camera of each interface, with padded rows: the picture comes ou
         // A plane that is too short gives no picture.
         tell(q, 1, 8 + width, 4096, 4096, 8)
         assert q.taken(q.ask(0))?.used == 0
+        // Nor does one that claims more than was mapped, or an answer with fewer planes than agreed.
+        tell(q, 1, 0xFFFF_FFFF, 0xFFFF_FFFF, 4096, 4000)
+        assert q.taken(q.ask(0))?.used == 0
+        tell(q, 1, 8 + colour_line * (height / 2), 4096, 4096, 8)
+        assert q.taken(q.ask(0))?.used == look.size
+        let fewer = q.ask(0)
+        put(mut fewer, 72, 1)
+        assert q.taken(fewer)?.used == 0
 
         // The single interface: one piece, as it is.
         let s: [u8; 256] = [0; 256]
