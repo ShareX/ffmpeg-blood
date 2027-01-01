@@ -1,6 +1,7 @@
 /// Reads MP4 and MOV files and writes small ones, without decoding anything.
 Package {
     name: "mp4"
-    caps: [.Fs, .Stdio, .Env]
+    // FORK PATCH: #3. The functions that write or read with threads need .Scheduler.
+    caps: [.Fs, .Stdio, .Env, .Scheduler]
     test_caps: [.Fs, .Stdio, .Env, .Scheduler]
 }
