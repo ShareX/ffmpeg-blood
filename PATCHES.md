@@ -18,8 +18,7 @@ Check this list against the branch: `git log --no-merges b4c3cc8d..sharex`.
 
 | # | Where | What was wrong | Our issue | Commits | Upstream |
 |---|---|---|---|---|---|
-
-None yet.
+| 1 | `libs/hevc/intra.blood` | With Blood 0.0.25 a program for Windows that holds the H.265 decoder as `hevcenc` uses it does not link (`__udivti3`). The test "the decoder of this repository gets the encoder's own pictures of a page that is scrolled" shows it | Issues are off on the fork | `6892abe` | Pull request to follow. Drop it once Blood 0.0.26 is pinned |
 
 ## Rules
 
@@ -31,4 +30,4 @@ None yet.
 
 ## Checked at this base
 
-Linux x86-64, Blood 0.0.25: 240 tests in `thumbs`, `h264`, `jpeg`, `mkv`, `frames`, `webp`, `vp9`, `mp4`, `hevc` and `av1`, all passed. Windows and arm64 are not checked yet.
+Blood 0.0.25, workflow `sharex` (`.github/workflows/sharex.yml`), which runs the tests of the 25 packages in `mp4`, `mkv`, `subs`, `h264`, `hevc`, `vp9`, `av1`, `thumbs`, `jpeg`, `frames`, `webp`, `hls`, `aac`, `mp3`, `opus`, `vorbis`, `flac`, `resample`, `loud`, `gif`, `scale`, `h264enc`, `hevcenc`, `vp9enc` and `av1enc` on Windows x64, Linux x64 and Linux arm64. The other packages of the repository are not checked. The Windows code of the drop-in program (`dropin/`) is not used by any of these packages.
