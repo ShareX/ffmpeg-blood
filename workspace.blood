@@ -75,6 +75,7 @@ Workspace {
         "libs/subs/film",
         "libs/thumbs",
         "libs/titles",
+        "libs/trial",
         "libs/vorbis",
         "libs/vp9",
         "libs/vp9/cli",

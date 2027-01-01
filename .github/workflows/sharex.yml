@@ -58,7 +58,7 @@ jobs:
           - name: reading
             list: mp4 mkv subs h264 hevc vp9 av1 thumbs jpeg frames frames/cli webp hls
           - name: sound and writing
-            list: aac mp3 opus vorbis flac resample loud gif scale h264enc hevcenc vp9enc av1enc
+            list: aac mp3 opus vorbis flac resample loud gif scale h264enc hevcenc vp9enc av1enc trial
     steps:
       # Blood reads the sources byte for byte, so Windows must not change the line ends.
       - name: Keep Unix line ends

@@ -1,0 +1,23 @@
+namespace trial
+
+test "video: every picture handed in comes out, also when stopped early" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for n in [37u64, 5] {
+            assert h264(n)?.packets == n
+            assert hevc(n)?.packets == n
+            assert av1(n)?.packets == n
+            assert vp9(n)?.packets > 0
+        }
+    }
+}
+
+test "pictures and sound in files: the trial calls finish" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stem = "trial-${std.perf.now_ns()}"
+        assert gif(12, "$stem.gif")?.packets == 12
+        assert webp(12, "$stem.webp")?.packets == 12
+        assert aac(20, "$stem.m4a")?.packets == 1
+        assert opus(20, "$stem.opus")?.bytes > 0
+        for e in ["gif", "webp", "m4a", "opus"] { std.sys.Fs.remove("$stem.$e")? }
+    }
+}

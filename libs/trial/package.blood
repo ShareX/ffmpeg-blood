@@ -1,0 +1,19 @@
+/// ShareX only, not for upstream: trial programs that hand the encoders one picture or piece of sound at a time.
+///
+///     blood build libs/trial --release -o trial
+///     ./trial h264|hevc|vp9|av1|gif|webp|aac|opus COUNT
+Package {
+    name: "trial"
+    version: "0.1.0"
+    entry: "trial.main"
+    deps: [
+        Dep { name: "h264enc", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+        Dep { name: "hevcenc", caps: [.Fs, .Stdio, .Env, .Scheduler, .Process] }
+        Dep { name: "vp9enc", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+        Dep { name: "av1enc", caps: [.Fs, .Stdio, .Env, .Scheduler, .Process] }
+        Dep { name: "gif", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+        Dep { name: "webp", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+        Dep { name: "aac", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+        Dep { name: "opus", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+    ]
+}

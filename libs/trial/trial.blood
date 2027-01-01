@@ -1,0 +1,238 @@
+/// Each function is a complete call of one encoder: it makes `count` pictures of 320x240 or pieces of sound one at a time,
+/// hands each over and drops it, and returns how much came out. To stop halfway, leave the loop and go on as shown; the file is
+/// then shorter and whole. One thread is used; the video encoders take more if threads run [[Crew.work]], as their commands show.
+namespace trial
+
+pub const W: u64 = 320
+pub const H: u64 = 240
+
+/// What came out: packets, pictures or parts, and their bytes.
+pub struct Made { pub packets: u64 = 0, pub bytes: u64 = 0 }
+
+/// Moving bars in planar 4:2:0, or in RGB.
+pub fn picture(i: u64, size: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.zeroed_u8(size)
+    for at in 0..size { out[at] = (((at % W + i * 4) / 16 * 40 + at / W / 32 * 20) & 255).to_u8() }
+    move out
+}
+
+pub fn h264(count: u64) -> Made needs { std.sys.Fs } fails { h264enc.Bad } {
+    let o = h264enc.Options { width: W, height: H, rate: 25 }
+    let shape = o.shape()?
+    let crew = h264enc.Crew.new()
+    let e = h264enc.Encoder.new(move o, shape)
+    let made = Made {}
+    // Not `?` yet: the encoder and what the threads share have to be closed either way.
+    let r = try h264_pictures(mut e, crew, count, mut made)
+    e.finish(crew)
+    crew.close()
+    r?
+    move made
+}
+
+fn h264_pictures(mut e: h264enc.Encoder, crew: h264enc.Crew, count: u64, mut made: Made) needs { std.sys.Fs } fails { h264enc.Bad } {
+    // No file: every picture brings its own samples.
+    let nothing: Option<std.os.Fd> = .None
+    defer if move nothing is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+    // Leave this loop to stop halfway.
+    for i in 0..count {
+        // The samples of pictures that were given back are used again; a new buffer each time would only pile up there.
+        let px = crew.spare_picture(W * H * 3 / 2)
+        px.clear()
+        let fresh = picture(i, W * H * 3 / 2)
+        px.push_bytes(fresh.view_of())
+        e.push(crew, b"", nothing, .Own(move px))?
+        while e.pull(crew, false) is .Some(d) {
+            made.packets += 1
+            made.bytes += d.unit.len()
+            crew.give_back(move d)
+        }
+    }
+    while e.pull(crew, true) is .Some(d) {
+        made.packets += 1
+        made.bytes += d.unit.len()
+        crew.give_back(move d)
+    }
+}
+
+pub fn hevc(count: u64) -> Made needs { std.tasks.Tasks } fails { hevcenc.Bad } {
+    let o = hevcenc.Options { width: W, height: H, rate: 25 }
+    let shape = o.shape()?
+    let crew = hevcenc.Crew.new()
+    let e = hevcenc.Encoder.new(move o, shape)
+    let made = Made {}
+    let r = try hevc_pictures(mut e, crew, count, mut made)
+    e.finish(crew)
+    crew.close()
+    r?
+    move made
+}
+
+fn hevc_pictures(mut e: hevcenc.Encoder, crew: hevcenc.Crew, count: u64, mut made: Made) needs { std.tasks.Tasks } fails { hevcenc.Bad } {
+    for i in 0..count {
+        e.push(crew, picture(i, W * H * 3 / 2).view_of())?
+        while e.pull(crew, false) is .Some(d) {
+            made.packets += 1
+            made.bytes += d.unit.len()
+            crew.give_back(move d)
+        }
+    }
+    e.end(crew)
+    while e.pull(crew, true) is .Some(d) {
+        made.packets += 1
+        made.bytes += d.unit.len()
+        crew.give_back(move d)
+    }
+}
+
+pub fn vp9(count: u64) -> Made needs { std.tasks.Tasks } fails { vp9enc.Bad } {
+    let o = vp9enc.Options { width: W, height: H, rate: 25 }
+    let size = o.size()?
+    let crew = vp9enc.Crew.new()
+    let e = vp9enc.Encoder.new(move o, size)
+    let made = Made {}
+    let r = try vp9_pictures(mut e, crew, count, mut made)
+    e.close(crew)
+    crew.close()
+    r?
+    move made
+}
+
+fn vp9_pictures(mut e: vp9enc.Encoder, crew: vp9enc.Crew, count: u64, mut made: Made) needs { std.tasks.Tasks } fails { vp9enc.Bad } {
+    for i in 0..count {
+        e.push(crew, picture(i, W * H * 3 / 2).view_of())?
+        while e.pull(crew, false) is .Some(p) {
+            made.packets += 1
+            made.bytes += p.data.len()
+        }
+    }
+    e.end(crew)
+    while e.pull(crew, true) is .Some(p) {
+        made.packets += 1
+        made.bytes += p.data.len()
+    }
+}
+
+pub fn av1(count: u64) -> Made needs { std.sys.Fs, std.tasks.Tasks } fails { av1enc.Bad } {
+    let o = av1enc.Options {}
+    o.check()?
+    let shape = av1enc.Shape.new(W, H, 25, 1)?
+    let crew = av1enc.Crew.new()
+    let e = av1enc.Encoder.new(move o, shape)
+    let made = Made {}
+    let nothing: Option<std.os.Fd> = .None
+    defer if move nothing is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+    for i in 0..count {
+        e.push(crew, nothing, .Own(picture(i, W * H * 3 / 2)))
+        while e.pull(crew, false) is .Some(u) {
+            made.packets += 1
+            made.bytes += u.bytes.len()
+            u.close(crew)
+        }
+    }
+    e.end(crew, nothing)
+    while e.pull(crew, true) is .Some(u) {
+        made.packets += 1
+        made.bytes += u.bytes.len()
+        u.close(crew)
+    }
+    e.close(crew)
+    crew.close()
+    move made
+}
+
+pub fn gif(count: u64, path: str) -> Made needs { std.sys.Fs, std.tasks.Tasks } fails { gif.Bad, std.sys.IoError } {
+    let o = gif.Options { w: W, h: H, rate: 25, per: 1, loops: .Some(0), style: gif.style_of(.Ordered), scope: .Frame, threads: 1, memory: 0 }
+    let s = gif.Stream.new(move o)?
+    let out = std.sys.Fs.open(path, .ReadWriteCreateTrunc)?
+    let r = try gif_frames(move s, count, out)
+    std.sys.Fs.close(move out)?
+    r?
+}
+
+fn gif_frames(move s: gif.Stream, count: u64, out: std.os.Fd) -> Made needs { std.sys.Fs, std.tasks.Tasks } fails { gif.Bad } {
+    for i in 0..count { s.push(picture(i, W * H * 3).view_of(), out)? }
+    let r = s.finish(out)?
+    Made { packets: r.frames, bytes: r.bytes }
+}
+
+pub fn webp(count: u64, path: str) -> Made needs { std.sys.Fs, std.tasks.Tasks } fails { webp.Bad, std.sys.IoError } {
+    let a = webp.Animation.new(webp.Wish { w: W, h: H, format: .Rgb }, (25, 1), 0)?
+    let out = std.sys.Fs.open(path, .ReadWriteCreateTrunc)?
+    let r = try webp_pictures(move a, count, out)
+    std.sys.Fs.close(move out)?
+    r?
+}
+
+fn webp_pictures(move a: webp.Animation, count: u64, out: std.os.Fd) -> Made needs { std.sys.Fs, std.tasks.Tasks } fails { webp.Bad } {
+    for i in 0..count { a.push(picture(i, W * H * 3).view_of(), out, 1)? }
+    let r = a.finish(out)?
+    Made { packets: r.pictures, bytes: r.bytes }
+}
+
+/// A tenth of a second of sound per piece, two channels at 48000 Hz.
+pub fn sound(i: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for n in 0..4800u64 * 2 { out.push(((i * 4800 * 2 + n) % 200).to_f32() / 400.0 - 0.25) }
+    move out
+}
+
+pub fn aac(count: u64, path: str) -> Made needs { std.sys.Fs } fails { aac.Refused, mp4.Bad, std.sys.IoError } {
+    let s = aac.Stream.new(48000, 2, 128000)?
+    let parts: Vec<aac.Made> = []
+    for i in 0..count { for m in move s.push(sound(i).view_of())? { parts.push(move m) } }
+    for m in move s.finish()? { parts.push(move m) }
+    let made = Made { packets: parts.len() }
+    for i in 0..parts.len() { made.bytes += parts[i].bytes.len() }
+    s.write_m4a(move parts, path)?
+    move made
+}
+
+pub fn opus(count: u64, path: str) -> Made needs { std.sys.Fs } fails { opus.Bad, std.sys.IoError } {
+    let s = opus.Stream.new(2, 96000)?
+    let out = std.sys.Fs.open(path, .ReadWriteCreateTrunc)?
+    let r = try opus_pieces(move s, count, out)
+    std.sys.Fs.close(move out)?
+    r?
+}
+
+fn opus_pieces(move s: opus.Stream, count: u64, out: std.os.Fd) -> Made needs { std.sys.Fs } fails { opus.Bad } {
+    let made = Made { packets: count }
+    for i in 0..count {
+        let pages = s.push(sound(i).view_of())?
+        std.sys.Fs.write_all(out, pages.view_of()) catch { _ => fail opus.Bad { why: "cannot write" } }
+        made.bytes += pages.len()
+    }
+    let rest = s.finish()?
+    std.sys.Fs.write_all(out, rest.view_of()) catch { _ => fail opus.Bad { why: "cannot write" } }
+    made.bytes += rest.len()
+    move made
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let a = std.os.args()
+        if a.len() != 2 {
+            std.sys.Stdio.eprintln("trial h264|hevc|vp9|av1|gif|webp|aac|opus COUNT")
+            return 2
+        }
+        let n = std.num.parse_u64(a[1]) catch { _ => 0 }
+        let made: Result<Made, str> = try {
+            let path = "trial-out.${a[0]}"
+            .Ok(if a[0] == "h264" { h264(n)? } else if a[0] == "hevc" { hevc(n)? } else if a[0] == "vp9" { vp9(n)? } else if a[0] == "av1" { av1(n)? }
+                else if a[0] == "gif" { gif(n, path)? } else if a[0] == "webp" { webp(n, path)? } else if a[0] == "aac" { aac(n, path)? } else { opus(n, path)? })
+        } catch {
+            _ => .Err("the encoder refused")
+        }
+        match made {
+            .Ok(m) => {
+                std.sys.Stdio.eprintln("${a[0]}: handed in $n, out ${m.packets}, ${m.bytes} bytes")
+                0
+            }
+            .Err(why) => {
+                std.sys.Stdio.eprintln(why)
+                1
+            }
+        }
+    }
+}
