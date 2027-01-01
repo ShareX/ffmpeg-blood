@@ -56,7 +56,7 @@ jobs:
           echo "$SHA256  $file" | sha256sum -c -
           mkdir "$RUNNER_TEMP/blood"
           if [[ "$ASSET" == *.zip ]]; then
-            unzip -q "$file" -d "$RUNNER_TEMP/blood"
+            7z x -bd "-o$(cygpath -w "$RUNNER_TEMP/blood")" "$(cygpath -w "$file")" > /dev/null
           else
             tar -xzf "$file" -C "$RUNNER_TEMP/blood"
           fi
