@@ -190,6 +190,7 @@ priv fn matrix_of(move asked: Option<std.sys.ReadPipeChild>) -> Option<frames.Ma
 /// Whether converting the first picture here gives the same as ffmpeg.
 priv fn agrees(f: First, planar: [u8], k: frames.Matrix) -> bool {
     let m = frames.Mixer.new(f.w)
+    if std.os.host_cpu() is .Aarch64 { m.round_as_arm(f.w) }
     let row: Vec<u8> = Vec.filled(f.w * 3 + 64, 0)
     let half = (f.w + 1) / 2
     for y in 0..f.h {

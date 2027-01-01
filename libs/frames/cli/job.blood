@@ -161,6 +161,7 @@ pub fn make_files(o: Options, move source: Source, data: [u8], begun: [u8]) -> R
     let stop = std.sync.Atomic.new(false)
     let made = std.tasks.run_workers(workers_for(o.threads, o.shape)) { _ =>
         let maker = frames.Maker.new(o.shape, o.level)
+        if std.os.host_cpu() is .Aarch64 { maker.round_as_arm() }
         let buf = std.bytes.Bytes.with_capacity(if here { 0 } else { size })
         let r = Report { frames: 0, bytes: 0 }
         while !stop.load(.Relaxed) {
