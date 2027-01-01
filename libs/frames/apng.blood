@@ -1,0 +1,114 @@
+/// Animated PNG, picture by picture: [[Animation.new]], then [[Animation.push]] for every picture and [[Animation.finish]] at
+/// the end. Every picture is stored whole, as a PNG file of this package would be, in an `fcTL` and an `IDAT` or `fdAT` chunk.
+/// One picture is held. A program that shows no animation shows the first picture.
+// FORK PATCH: #13.
+namespace frames
+
+pub struct Animation {
+    priv maker: Maker, priv w: u64, priv h: u64, priv wait: (u64, u64), priv loops: u64
+    priv count: u64 = 0, priv sequence: u64 = 0
+}
+
+/// `rate` / `per` is pictures per second; `loops` is how often the animation plays, 0 for ever.
+pub fn Animation.new(s: Shape, level: Level, rate: u64, per: u64, loops: u64) -> Animation fails { Bad } {
+    if s.w == 0 || s.h == 0 || s.w > 1000000 || s.h > 1000000 || s.bytes() > MOST_BYTES { fail Bad { why: "pictures of ${s.w}x${s.h} are not possible" } }
+    if rate == 0 || per == 0 { fail Bad { why: "the rate must not be 0" } }
+    let (a, b) = (per, rate)
+    while b != 0 {
+        let r = a % b
+        a = b
+        b = r
+    }
+    // A picture is shown for `per / rate` seconds, as two numbers of 16 bits.
+    let wait = (per / a, rate / a)
+    if wait.0 > 65535 || wait.1 > 65535 { fail Bad { why: "the rate $rate/$per cannot be written in an animated PNG" } }
+    if loops > 0x7fff_ffff { fail Bad { why: "too many loops" } }
+    Animation { maker: Maker.new(s, level), w: s.w, h: s.h, wait, loops }
+}
+
+/// Hands in the next picture. `fd` is the same open file for every call; it must be empty at the first one and be a file that
+/// can be written at any place.
+pub fn Animation.push(mut a: Animation, px: [u8], fd: std.os.Fd) needs { std.sys.Fs } fails { Bad } {
+    a.add(px, .None, fd)?
+}
+
+/// The same for a picture in YUV 4:2:0; the format of the shape has to be `.Rgb`.
+pub fn Animation.push_planar(mut a: Animation, px: [u8], k: Matrix, fd: std.os.Fd) needs { std.sys.Fs } fails { Bad } {
+    if a.maker.shape.format != .Rgb { fail Bad { why: "planes make an animation in RGB" } }
+    a.add(px, .Some(k), fd)?
+}
+
+/// Where the chunk that tells the number of pictures lies: behind the signature and the header.
+priv const CONTROL: u64 = 33
+
+priv fn chunk(mut out: std.bytes.Bytes, name: str, data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let from = out.len()
+    out.push_str(name)
+    out.push_bytes(data)
+    out.push_u32_be(std.hash.crc32(out.view_of()[from..out.len()]))
+}
+
+priv fn Animation.control(a: Animation) -> std.bytes.Bytes {
+    let d = std.bytes.Bytes.new()
+    d.push_u32_be(a.count.to_u32())
+    d.push_u32_be(a.loops.to_u32())
+    let out = std.bytes.Bytes.new()
+    chunk(mut out, "acTL", d.view_of())
+    move out
+}
+
+priv fn Animation.add(mut a: Animation, px: [u8], planar: Option<Matrix>, fd: std.os.Fd) needs { std.sys.Fs } fails { Bad } {
+    let s = a.maker.shape
+    let size = if planar is .Some(_) { planar_bytes(s.w, s.h) } else { s.bytes() }
+    if px.len() != size { fail Bad { why: "a picture has $size bytes, not ${px.len()}" } }
+    let file = if planar is .Some(k) { a.maker.make_planar(px, k) } else { a.maker.make(px) }
+    let out = std.bytes.Bytes.new()
+    if a.count == 0 {
+        out.push_bytes(file[0..CONTROL])
+        out.push_bytes(a.control().view_of())
+    }
+    let d = std.bytes.Bytes.new()
+    d.push_u32_be(a.sequence.to_u32())
+    d.push_u32_be(a.w.to_u32())
+    d.push_u32_be(a.h.to_u32())
+    d.push_u32_be(0)
+    d.push_u32_be(0)
+    d.push_u16_be(a.wait.0.to_u16())
+    d.push_u16_be(a.wait.1.to_u16())
+    // Dispose: leave it. Blend: replace.
+    d.push_byte(0)
+    d.push_byte(0)
+    chunk(mut out, "fcTL", d.view_of())
+    a.sequence += 1
+    // The data of the one `IDAT` chunk lies between its name and the 12 bytes of `IEND`.
+    let data = file[CONTROL + 8..file.len() - 16]
+    if a.count == 0 {
+        chunk(mut out, "IDAT", data)
+    } else {
+        let f = std.bytes.Bytes.with_capacity(data.len() + 4)
+        f.push_u32_be(a.sequence.to_u32())
+        f.push_bytes(data)
+        chunk(mut out, "fdAT", f.view_of())
+        a.sequence += 1
+    }
+    try { std.sys.Fs.write_all(fd, out.view_of())? } catch { std.sys.IoError { .. } => fail Bad { why: "cannot write the animation" } }
+    a.count += 1
+}
+
+/// Ends the file and returns the number of pictures in it. It may be called at any point: the animation then ends after the
+/// pictures handed in so far.
+pub fn Animation.finish(mut a: Animation, fd: std.os.Fd) -> u64 needs { std.sys.Fs } fails { Bad } {
+    if a.count == 0 { fail Bad { why: "no picture was handed in" } }
+    let end = std.bytes.Bytes.new()
+    chunk(mut end, "IEND", [])
+    try {
+        std.sys.Fs.write_all(fd, end.view_of())?
+        let control = a.control()
+        if std.sys.Fs.write_at(fd, CONTROL, control.view_of())? != control.len() { fail Bad { why: "cannot write the number of pictures" } }
+    } catch {
+        std.sys.IoError { .. } => fail Bad { why: "cannot write the animation" },
+        Bad { why } => fail Bad { why: why.clone() },
+    }
+    a.count
+}

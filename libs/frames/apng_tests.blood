@@ -1,0 +1,69 @@
+// FORK PATCH: #13.
+namespace frames
+
+fn animation_picture_of(s: Shape, i: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..s.h { for x in 0..s.w { for c in 0..s.format.bytes() { out.push(((x * 7 + y * 3 + c * 50 + (if x / 8 == i { 128 } else { 0 })) & 255).to_u8()) } } }
+    out
+}
+
+fn write_all_pictures(move a: Animation, s: Shape, n: u64, fd: std.os.Fd) -> u64 needs { std.sys.Fs } fails { Bad } {
+    for i in 0..n { a.push(animation_picture_of(s, i).view_of(), fd)? }
+    a.finish(fd)?
+}
+
+/// What ffmpeg reads from the file, or nothing if it is not there.
+fn read_by_ffmpeg(path: str, pixels: str) -> Option<Vec<u8>> needs { std.sys.Process } {
+    let raw: Vec<std.bytes.Bytes> = []
+    for x in ["ffmpeg", "-v", "error", "-xerror", "-i", path.clone(), "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", pixels.clone(), "-"] {
+        let b = std.bytes.Bytes.with_capacity(x.len)
+        b.push_str(x)
+        raw.push(move b)
+    }
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_stdout_raw(std.sys.RawCommand.new(move raw), how) catch { std.sys.IoError { .. } => return .None }
+    let got = std.bytes.Bytes.with_capacity(65536)
+    loop {
+        let n = child.read_some(mut got) ?? 0
+        if n == 0 { break }
+    }
+    let exit = std.sys.ReadPipeChild.close(move child) ?? .Unknown
+    assert exit is .Code(0)
+    .Some(std.bytes.Bytes.into_vec(move got))
+}
+
+test "apng: the chunks are in order, and ffmpeg, where it is installed, reads the pictures back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (format, pixels) in [(Format.Rgb, "rgb24"), (Format.Rgba, "rgba"), (Format.Gray, "gray")] {
+            let s = Shape { w: 41, h: 17, format }
+            let path = "apng-${std.perf.now_ns()}.png"
+            let fd = std.sys.Fs.open(path, .ReadWriteCreateTrunc)?
+            let made: Result<u64, Bad> = try { .Ok(write_all_pictures(Animation.new(s, .Fast, 30000, 1001, 2)?, s, 5, fd)?) } catch { Bad { why } => .Err(Bad { why }) }
+            std.sys.Fs.close(move fd)?
+            assert made? == 5
+            let d = std.sys.Fs.read(path)?
+            let names: Vec<str> = []
+            let numbers: Vec<u64> = []
+            let at: u64 = 8
+            while at < d.len() {
+                let n = be32(d.view_of(), at)
+                assert std.hash.crc32(d.view_of()[at + 4..at + 8 + n]).to_u64() == be32(d.view_of(), at + 8 + n)
+                let name = std.bytes.to_str(d.view_of()[at + 4..at + 8]) ?? ""
+                if name == "fcTL" || name == "fdAT" { numbers.push(be32(d.view_of(), at + 8)) }
+                if name == "acTL" { assert be32(d.view_of(), at + 8) == 5 && be32(d.view_of(), at + 12) == 2 }
+                names.push(name.clone())
+                at += n + 12
+            }
+            let order = ""
+            for x in names { order.push(x) }
+            assert order == "IHDRacTLfcTLIDATfcTLfdATfcTLfdATfcTLfdATfcTLfdATIEND"
+            for i in 0..numbers.len() { assert numbers[i] == i }
+            if read_by_ffmpeg(path, pixels) is .Some(read) {
+                let want: Vec<u8> = []
+                for i in 0..5u64 { want.push_bytes(animation_picture_of(s, i).view_of()) }
+                assert read == want
+            } else { std.sys.Stdio.eprintln("ffmpeg was not found; only the chunks were checked") }
+            std.sys.Fs.remove(path)?
+        }
+    }
+}
