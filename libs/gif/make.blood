@@ -514,3 +514,69 @@ priv fn draw_group(o: Options, table: Table, px: [u8], mut p: Painter, out: std.
     p.last.push_bytes(px[(n - 1) * size..n * size])
     p.screens.turn(o.h, n)
 }
+
+// FORK PATCH: #9. Handing in frames one at a time.
+
+/// A GIF that is made frame by frame: [[Stream.new]], then [[Stream.push]] for every frame and [[Stream.finish]] at the end. At most
+/// a group of frames is held, 128 MiB or one frame, whichever is more. With `scope: .Clip` the single colour table comes from the
+/// first group alone, because the later frames are not there yet; `.Frame` gives the same bytes as [[make]].
+pub struct Stream { priv o: Options, priv group: u64, priv table: Table, priv painter: Painter, priv held: std.bytes.Bytes, priv begun: bool = false }
+
+pub fn Stream.new(move o: Options) -> Stream fails { Bad } {
+    if o.w == 0 || o.h == 0 || o.w > 65535 || o.h > 65535 { fail Bad { why: "a side of a GIF is 1 to 65535 pixels" } }
+    if o.rate == 0 || o.per == 0 || o.threads == 0 { fail Bad { why: "the rate and the number of threads must not be 0" } }
+    let size = o.w * o.h * 3
+    let frames = if o.threads == 1 { 8 } else { o.threads * 8 }
+    while frames > 1 && frames * size > 134217728 { frames /= 2 }
+    let p = Painter { workers: [], screens: Screens.new(o.w, o.h, frames), last: [], out: [], rep: Report { frames: 0, bytes: 0, colours: 0, read_ns: 0, table_ns: 0, draw_ns: 0 } }
+    for _ in 0..std.num.min(frames, o.threads) { p.workers.push(Worker.new(o, true)) }
+    Stream { o, group: frames * size, table: Table { packed: [], lut: [], n: 0, error: 0.0, exact: [] }, painter: move p, held: std.bytes.Bytes.new() }
+}
+
+/// Hands in the next frame, `w * h * 3` bytes of RGB. `out` is the same open file for every call, and is written from where it
+/// stands.
+pub fn Stream.push(mut s: Stream, frame: [u8], out: std.os.Fd) needs { std.sys.Fs, std.tasks.Tasks } fails { Bad } {
+    if frame.len() != s.o.w * s.o.h * 3 { fail Bad { why: "a frame has ${s.o.w * s.o.h * 3} bytes, not ${frame.len()}" } }
+    s.held.push_bytes(frame)
+    if s.held.len() >= s.group { s.draw(out)? }
+}
+
+priv fn Stream.draw(mut s: Stream, out: std.os.Fd) needs { std.sys.Fs, std.tasks.Tasks } fails { Bad } {
+    let o = s.o
+    if !s.begun {
+        s.painter.out.push_str("GIF89a")
+        s.painter.out.push_u16_le(o.w.to_u16())
+        s.painter.out.push_u16_le(o.h.to_u16())
+        if o.scope == .Frame {
+            s.painter.out.push_bytes([0x70, 0, o.aspect])
+        } else {
+            let few = Few.new()
+            let total: Vec<u64> = Vec.filled(CELLS * 4, 0)
+            few.add(s.held.view_of())
+            count_group(o, s.held.view_of(), mut s.painter.workers, mut total)
+            for w in mut s.painter.workers { if w.counted > 0 { drain(mut w.hist, mut total) } }
+            let chosen = few.table() ?? choose_colours(points_of(total), MAX_COLOURS, o.threads)
+            s.table = Table.new(chosen, o.threads)
+            s.painter.rep.colours = s.table.n
+            s.painter.out.push(0xF0 | (index_bits(s.table.n) - 1).to_u8())
+            s.painter.out.push_bytes([0, o.aspect])
+            push_table(mut s.painter.out, s.table)
+        }
+        push_loops(mut s.painter.out, o.loops)
+        s.begun = true
+    }
+    try { draw_group(o, s.table, s.held.view_of(), mut s.painter, out)? } catch {
+        std.sys.IoError { .. } => fail Bad { why: "cannot write the GIF" },
+        Bad { why } => fail Bad { why: why.clone() },
+    }
+    s.held.clear()
+}
+
+/// Draws what is held and ends the file. It may be called at any point: the file then ends after the frames handed in so far.
+pub fn Stream.finish(mut s: Stream, out: std.os.Fd) -> Report needs { std.sys.Fs, std.tasks.Tasks } fails { Bad } {
+    if !s.held.is_empty() { s.draw(out)? }
+    if s.painter.rep.frames == 0 { fail Bad { why: "no frames were handed in" } }
+    try { std.sys.Fs.write_all(out, [0x3B])? } catch { std.sys.IoError { .. } => fail Bad { why: "cannot write the GIF" } }
+    s.painter.rep.bytes += 1
+    s.painter.rep
+}

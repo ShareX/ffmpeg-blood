@@ -191,3 +191,38 @@ test "short clip merges all pixels, including a partial final chunk" {
         assert one == many
     }
 }
+
+// FORK PATCH: #9.
+fn hand_in(move s: Stream, frames: Vec<u8>, size: u64, out: std.os.Fd) -> u64 needs { std.sys.Fs, std.tasks.Tasks } fails { Bad } {
+    for f in 0..frames.len() / size { s.push(frames.view_of()[f * size..(f + 1) * size], out)? }
+    s.finish(out)?.frames
+}
+
+fn streamed(move o: Options, frames: Vec<u8>) -> Vec<u8> needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, Bad } {
+    let size = o.w * o.h * 3
+    let dir = std.r#test.TempDir.new()?
+    let path = "${dir.path()}/s.gif"
+    let out = std.sys.Fs.open(path, .ReadWriteCreateTrunc) catch {
+        e => {
+            dir.close() ?? ()
+            fail e
+        }
+    }
+    let made: Result<u64, Bad> = try { .Ok(hand_in(Stream.new(move o)?, frames.clone(), size, out)?) } catch { Bad { why } => .Err(Bad { why }) }
+    std.sys.Fs.close(move out) ?? ()
+    let bytes = std.sys.Fs.read(path) ?? []
+    dir.close() ?? ()
+    assert made? == frames.len() / size
+    bytes
+}
+
+test "stream: frames handed in one at a time give the bytes of make, also when stopped halfway" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // 20 frames are more than two groups of one thread.
+        for n in [20u64, 9, 1] {
+            let frames = clip(64, 48, n)
+            let whole = gif_of(options(64, 48, 1, .Diffusion, .Frame), frames.clone())?
+            assert streamed(options(64, 48, 1, .Diffusion, .Frame), frames)? == whole
+        }
+    }
+}
