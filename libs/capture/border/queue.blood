@@ -1,0 +1,92 @@
+/// The buffers of a camera, for both of its interfaces: one piece of memory for each, or several planes that become one picture.
+namespace capture.border
+
+pub linear struct Queue {
+    priv api: capture.Api
+    priv look: capture.Look
+    /// Where the driver says what the planes of a buffer are.
+    priv told: Vec<Shared>
+    /// The planes of all buffers, one after the other.
+    priv maps: Vec<Shared>
+    /// The bytes before the picture in the planes of each buffer, as of when it was last taken.
+    priv skips: Vec<(u64, u64)>
+}
+
+/// A queue without buffers; [[Queue.prepare]] says what they will be like.
+pub fn Queue.new() -> Queue {
+    let look = capture.Look { kind: .Grey, code: 0, width: 0, height: 0, line: 0, size: 0, hd: false, full: false }
+    Queue { api: .Single, look, told: Vec.new_linear(), maps: Vec.new_linear(), skips: [] }
+}
+
+/// Once, before the first buffer.
+pub fn Queue.prepare(mut q: Queue, api: capture.Api, look: capture.Look) needs { Kernel } fails { capture.Bad } {
+    q.api = api
+    q.look = look
+    q.told.push_linear(Shared.own(capture.PLANES * capture.PLANE_BYTES)?)
+}
+
+/// The number of buffers.
+pub fn Queue.len(q: Queue) -> u64 { q.skips.len() }
+
+/// What speaks of buffer `i` to the driver. Its answer about the planes goes into this queue.
+pub fn Queue.ask(q: Queue, i: u64) -> [u8; 256] { q.api.buffer(i, if q.told.len() > 0 { q.told[0].address() } else { 0 }) }
+
+priv fn Queue.plane(q: Queue, i: u64) -> capture.Plane needs { Kernel } {
+    let d: [u8; 64] = [0; 64]
+    let _ = q.told[0].read(i * capture.PLANE_BYTES, mut d)
+    capture.Plane.read(d)
+}
+
+/// Shares the next buffer, from the driver's answer `d` to `WHERE_BUFFER`.
+pub fn Queue.keep(mut q: Queue, fd: std.os.Fd, d: [u8; 256]) needs { Kernel } fails { capture.Bad } {
+    if q.api == .Single {
+        let (at, size) = capture.buffer_place(d)
+        q.maps.push_linear(Shared.of_device(fd, at, size)?)
+    } else {
+        for p in 0..q.look.planes {
+            let plane = q.plane(p)
+            q.maps.push_linear(Shared.of_device(fd, plane.at, plane.length)?)
+        }
+    }
+    q.skips.push((0, 0))
+}
+
+priv fn Queue.per(q: Queue) -> u64 { if q.api == .Single { 1 } else { q.look.planes } }
+
+/// The driver's answer `d` to `TAKE_BUFFER`. `used` is 0 when the planes do not hold a whole picture.
+pub fn Queue.taken(mut q: Queue, d: [u8; 256]) -> capture.Taken needs { Kernel } fails { capture.Bad } {
+    let count = q.len()
+    if q.api == .Single {
+        let first = std.bytes.load_u32_le(d, 0).to_u64()
+        return capture.Taken.read(d, count, q.maps[first % count].size())?
+    }
+    let t = capture.Taken.read(d, count, 0)?
+    let planes: Vec<capture.Plane> = []
+    for p in 0..q.look.planes { planes.push(q.plane(p)) }
+    q.skips[t.index] = (planes[0].skip, if planes.len() > 1 { planes[1].skip } else { 0 })
+    let out = t
+    out.used = if q.look.whole(planes.view_of()) { q.look.size } else { 0 }
+    out
+}
+
+/// Bytes that buffer `i` can give as one picture.
+pub fn Queue.size(q: Queue, i: u64) -> u64 { if q.api == .Single { q.maps[i].size() } else { q.look.size } }
+
+/// Copies the start of the picture in buffer `i` into `to`, which has at least [[Queue.size]] bytes unless the queue is single-planar.
+/// False if it could not all be read.
+pub fn Queue.read(q: Queue, i: u64, mut to: [u8]) -> bool needs { Kernel } {
+    if q.api == .Single { return q.maps[i].read(0, mut to) }
+    if to.len() < q.look.size { return false }
+    let runs = q.look.runs(q.skips[i])
+    for k in 0..runs.len() {
+        let r = runs[k]
+        if !q.maps[i * q.per() + r.plane].read(r.from, mut to[r.to..r.to + r.len]) { return false }
+    }
+    true
+}
+
+pub fn Queue.close(move q: Queue) needs { Kernel } {
+    let Queue { told, maps, .. } = move q
+    told.drain_with { move m => m.close() }
+    maps.drain_with { move m => m.close() }
+}

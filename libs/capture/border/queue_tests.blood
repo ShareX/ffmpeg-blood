@@ -1,0 +1,64 @@
+namespace capture.border
+
+priv fn put(mut d: [u8; 256], at: u64, v: u64) { for i in 0..4u64 { d[at + i] = (v >> (8 * i)).to_u8() } }
+
+/// What a driver would write about plane `p`.
+priv fn tell(q: Queue, p: u64, used: u64, length: u64, at: u64, skip: u64) needs { Kernel } {
+    let d: [u8; 64] = [0; 64]
+    for (off, v) in [(0u64, used), (4, length), (8, at), (16, skip)] { for i in 0..4u64 { d[off + i] = (v >> (8 * i)).to_u8() } }
+    let _ = Kernel.copy_in(q.told[0].address() + p * capture.PLANE_BYTES, d, 64)
+}
+
+test "a pretend camera of each interface, with padded rows: the picture comes out in one piece" {
+    provide { std.sys.Host, capture.border.Kernel } {
+        // A file stands for the device: the first page holds the brightness, the second the colours, 8 bytes in.
+        let dir = std.test.TempDir.new()?
+        defer { std.test.TempDir.close_quiet(move dir) }
+        let path = dir.join("device") ?? ""
+        let (width, height, line, colour_line) = (16u64, 16u64, 32u64, 24u64)
+        let file = Vec.filled<u8>(8192, 7)
+        for y in 0..height { for x in 0..width { file[y * line + x] = (y * 16 + x).to_u8() } }
+        for y in 0..height / 2 { for x in 0..width { file[4096 + 8 + y * colour_line + x] = (200 + y).to_u8() } }
+        std.sys.Fs.write_atomic(path, file.view_of())?
+        let fd = std.sys.Fs.open(path, .ReadWrite)?
+        defer { std.sys.Fs.close_quiet(move fd) }
+
+        let d: [u8; 256] = [0; 256]
+        for (at, v) in [(0u64, 9u64), (8, width), (12, height), (16, 0x3231_4D4E), (32, line), (52, colour_line)] { put(mut d, at, v) }
+        d[188] = 2
+        let look = capture.Api.Multi.look(d)?
+        let q = Queue.new()
+        defer { q.close() }
+        q.prepare(.Multi, look)?
+        tell(q, 0, 0, 4096, 0, 0)
+        tell(q, 1, 0, 4096, 4096, 0)
+        q.keep(fd, q.ask(0))?
+        assert q.len() == 1 && q.size(0) == line * height * 3 / 2
+        tell(q, 0, line * height, 4096, 0, 0)
+        tell(q, 1, 8 + colour_line * (height / 2), 4096, 4096, 8)
+        let t = q.taken(q.ask(0))?
+        assert t.used == look.size
+        let picture = Vec.zeroed_u8(look.size)
+        assert q.read(0, mut picture.view_of_mut())
+        assert picture[0] == 0 && picture[line * 15 + 15] == 255 && picture[line * height] == 200 && picture[line * (height + 7) + 15] == 207
+        // A plane that is too short gives no picture.
+        tell(q, 1, 8 + width, 4096, 4096, 8)
+        assert q.taken(q.ask(0))?.used == 0
+
+        // The single interface: one piece, as it is.
+        let s: [u8; 256] = [0; 256]
+        for (at, v) in [(8u64, width), (12, height), (16, 0x3231_564E), (24, line), (28, 768)] { put(mut s, at, v) }
+        let p = Queue.new()
+        defer { p.close() }
+        p.prepare(.Single, capture.Api.Single.look(s)?)?
+        let where = p.ask(0)
+        put(mut where, 72, 4096)
+        p.keep(fd, where)?
+        let taken = p.ask(0)
+        put(mut taken, 8, 768)
+        assert p.taken(taken)?.used == 768 && p.size(0) == 4096
+        let raw = Vec.zeroed_u8(768)
+        assert p.read(0, mut raw.view_of_mut())
+        assert raw[line + 1] == 17 && raw[width] == 7
+    }
+}
