@@ -2,9 +2,9 @@
 
 This is ShareX's fork of [alecharmon/smear](https://github.com/alecharmon/smear) (MIT). ShareX Blood calls its packages inside its own programs; it does not start the `smear` program.
 
-Base: upstream `main` at `b4c3cc8d8b57e3186d443da84c392551643ca7fe` (2 January 2027). The only upstream release, `v0.1.0`, lacks much of the work we need, so the base is a tested commit. Move the base to a release tag once one contains this commit.
+Base: upstream `main` at `86ec0029f880ae3f1667366ca9f44527c85e39e1` (2 January 2027). The only upstream release, `v0.1.0`, lacks much of the work we need, so the base is a tested commit. Move the base to a release tag once one contains this commit.
 
-Check this list against the branch: `git log --no-merges b4c3cc8d..sharex`.
+Check this list against the branch: `git log --no-merges 86ec002..sharex`.
 
 ## Branches
 
