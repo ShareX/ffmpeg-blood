@@ -1,0 +1,71 @@
+# ShareX's own checks for the sharex branch: the tests of the packages that ShareX Blood calls, on the systems it ships.
+name: sharex
+on:
+  push:
+    branches: [sharex]
+  pull_request:
+    branches: [sharex]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sharex-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/sharex' }}
+jobs:
+  test:
+    name: ${{ matrix.system.name }} (${{ matrix.packages.name }})
+    runs-on: ${{ matrix.system.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          - name: Windows x64
+            runner: windows-2025
+            asset: windows-x86_64.zip
+            sha256: 5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914
+          - name: Linux x64
+            runner: ubuntu-24.04
+            asset: linux-x86_64.tar.gz
+            sha256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+          - name: Linux arm64
+            runner: ubuntu-24.04-arm
+            asset: linux-arm64.tar.gz
+            sha256: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249
+        packages:
+          - name: reading
+            list: mp4 mkv subs h264 hevc vp9 av1 thumbs jpeg frames webp hls
+          - name: sound and writing
+            list: aac mp3 opus vorbis flac resample loud gif scale h264enc hevcenc vp9enc av1enc
+    steps:
+      # Blood reads the sources byte for byte, so Windows must not change the line ends.
+      - name: Keep Unix line ends
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood 0.0.25
+        shell: bash
+        env:
+          ASSET: ${{ matrix.system.asset }}
+          SHA256: ${{ matrix.system.sha256 }}
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/blood-0.0.25-$ASSET"
+          curl -fsSL --retry 3 -o "$file" "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-$ASSET"
+          echo "$SHA256  $file" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blood"
+          if [[ "$ASSET" == *.zip ]]; then
+            unzip -q "$file" -d "$RUNNER_TEMP/blood"
+          else
+            tar -xzf "$file" -C "$RUNNER_TEMP/blood"
+          fi
+          exe="$(find "$RUNNER_TEMP/blood" -type f \( -name blood -o -name blood.exe \) | head -n 1)"
+          dir="$(dirname "$exe")"
+          if [[ "$RUNNER_OS" == Windows ]]; then dir="$(cygpath -w "$dir")"; fi
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: Test
+        shell: bash
+        env:
+          PACKAGES: ${{ matrix.packages.list }}
+        run: .github/sharex-test.sh $PACKAGES
