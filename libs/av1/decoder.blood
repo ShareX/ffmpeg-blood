@@ -24,6 +24,7 @@ pub struct Options {
 
 /// A picture to show; [[Image.write]] gives its samples. It has to go back with [[Crew.give_back]].
 pub struct Image {
+    pub look: Look = Look {}
     priv picture: std.sync.Shared<Picture>
     pub width: u64
     pub height: u64
@@ -165,9 +166,9 @@ fn Video.next_until(mut v: Video, c: Crew, data: [u8], gone: () -> bool) -> Opti
         }
         if v.damaged is .Some((k, why)) { if after > k { fail Bad { why: why.clone() } } }
         let .Some(x) = (try v.shows.pop_linear()).ok() else { fail Bad { why: "a picture was lost" } }
-        let Shown { picture, depth, time, .. } = move x
+        let Shown { picture, depth, time, look, .. } = move x
         let s = picture.with { p => p.shape }
-        return .Some(Image { picture: move picture, width: s.wide, height: s.high, depth, grey: s.grey, time })
+        return .Some(Image { picture: move picture, width: s.wide, height: s.high, depth, grey: s.grey, time, look })
     }
 }
 

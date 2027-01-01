@@ -16,6 +16,16 @@ pub struct ShortSet {
     pub used: [bool; 32] = [false; 32]
 }
 
+/// What the video itself says about the colours of its samples; none where it does not say, which leaves a file's container to tell.
+/// FORK PATCH: #5
+@derive(Copy)
+pub struct Look {
+    /// matrix_coefficients of ITU-T H.273: 1 for BT.709, 5 or 6 for BT.601, 9 for BT.2020.
+    pub matrix: Option<u64> = .None
+    /// Whether samples use all values of their depth; else luma is 16 to 235 in 8 bits.
+    pub full: Option<bool> = .None
+}
+
 /// A sequence parameter set, as far as decoding needs it.
 pub struct Sequence {
     /// The size in luma samples, and the part that is shown.
@@ -58,6 +68,7 @@ pub struct Sequence {
     pub long_low: Vec<u64> = []
     pub long_used: Vec<bool> = []
     pub temporal: bool = false
+    pub look: Look = Look {}
     pub strong_smoothing: bool = false
 }
 
@@ -298,13 +309,20 @@ priv fn skip_hrd(mut r: Reader, d: [u8], layers: u64) fails { Bad } {
     }
 }
 
-/// vui_parameters (E.2.1), only to get past them.
-priv fn skip_vui(mut r: Reader, d: [u8], layers: u64) fails { Bad } {
+/// vui_parameters (E.2.1): the colours are kept in `look`, the rest is only got past.
+priv fn skip_vui(mut r: Reader, d: [u8], layers: u64, mut look: Look) fails { Bad } {
     if r.flag(d)? && r.bits(d, 8)? == 255 { r.skip(32)? }
     if r.flag(d)? { r.skip(1)? }
+    // video_signal_type_present_flag, then video_format, the range, and the colours.
     if r.flag(d)? {
-        r.skip(4)?
-        if r.flag(d)? { r.skip(24)? }
+        r.skip(3)?
+        look.full = .Some(r.flag(d)?)
+        if r.flag(d)? {
+            r.skip(16)?
+            let matrix = r.bits(d, 8)?
+            // 2 is unspecified and 3 reserved.
+            if matrix != 2 && matrix != 3 { look.matrix = .Some(matrix) }
+        }
     }
     if r.flag(d)? { for _ in 0..2 { let _ = r.ue(d, 5)? } }
     r.skip(1)?
@@ -407,7 +425,11 @@ pub fn Sequence.read(d: [u8], mut id: u64) -> Sequence fails { Bad } {
         // Nothing in there changes the pictures. Some old encoders wrote it wrongly; then the flags for extensions behind it cannot be
         // found, but the profiles accepted above have none.
         let behind = r
-        if (try skip_vui(mut behind, d, more_layers + 1)) is .Err(_) { return move s }
+        let look = Look {}
+        let read = try skip_vui(mut behind, d, more_layers + 1, mut look)
+        // The colours come early, so they count also when what follows them cannot be read.
+        s.look = look
+        if read is .Err(_) { return move s }
         r = behind
     }
     if r.flag(d)? {

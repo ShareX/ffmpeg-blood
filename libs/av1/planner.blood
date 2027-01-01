@@ -30,6 +30,7 @@ pub struct Shown {
     priv grain: Grain
     priv depth: u64
     priv time: Option<i64>
+    look: Look = Look {}
 }
 
 pub struct Planner {
@@ -181,9 +182,9 @@ priv fn Planner.finish(mut p: Planner, s: Sequence, m: Moment, shelf: Shelf) fai
         let none = std.mem.replace(mut j.noisy, .Some(n.share()))
         if move none is .Some(k) { shelf.drop_picture(move k) }
         j.grain = h.grain
-        .Some(Shown { picture: move n, frame: .None, after: 0, grain: Grain {}, depth: s.depth, time: m.time })
+        .Some(Shown { picture: move n, frame: .None, after: 0, grain: Grain {}, depth: s.depth, time: m.time, look: s.look() })
     } else if h.show {
-        .Some(Shown { picture: own.share(), frame: .Some(j.frame.clone()), after: 0, grain: h.grain, depth: s.depth, time: m.time })
+        .Some(Shown { picture: own.share(), frame: .Some(j.frame.clone()), after: 0, grain: h.grain, depth: s.depth, time: m.time, look: s.look() })
     } else {
         .None
     }
@@ -212,7 +213,7 @@ priv fn Planner.again(mut p: Planner, s: Sequence, slot: u64, m: Moment, shelf: 
             p.known[i] = .Some(k.clone())
         }
     }
-    p.show(Shown { picture: move h, frame: .Some(Frame { s, h: k.clone() }), after: 0, grain: k.grain, depth: s.depth, time: m.time }, s, m, shelf)
+    p.show(Shown { picture: move h, frame: .Some(Frame { s, h: k.clone() }), after: 0, grain: k.grain, depth: s.depth, time: m.time, look: s.look() }, s, m, shelf)
 }
 
 priv fn Planner.show(mut p: Planner, move x: Shown, s: Sequence, m: Moment, shelf: Shelf) {

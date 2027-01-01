@@ -28,6 +28,7 @@ pub struct Frame {
     pub shape: Shape
     /// When it is shown, in units of [[Video.timescale]].
     pub time: Option<i64>
+    pub look: Look
 }
 
 /// One picture to decode, with all that it needs from others. It is shared by the threads that work on it.
@@ -590,7 +591,9 @@ pub fn Planner.plan(mut p: Planner, h: Header, c: Crew) -> Job {
     let refs = Refs {}
     if !h.intra { for i in h.refs { if p.slots[i] is .Some(s) { refs.stores.push(s.share()) } } }
     let script = std.sync.Shared.new(Script.new(h.high, 1u64 << h.tile_cols))
-    let own = std.sync.Shared.new(Store.new(shape))
+    let store = Store.new(shape)
+    store.look = h.form.look()
+    let own = std.sync.Shared.new(move store)
     let past: Option<std.sync.Shared<Script>> = if same_size && p.last_shown && !h.resilient && !h.intra { share_of(p.last) } else { .None }
     let map: Option<std.sync.Shared<Script>> = if h.segments.on { share_of(p.map) } else { .None }
     let j = Job {
@@ -700,8 +703,8 @@ fn Video.next_until(mut v: Video, c: Crew, data: [u8], gone: () -> bool) -> Opti
             c.shelf.drop_store(move picture)
             continue
         }
-        let shape = picture.with { x => x.shape }
-        return .Some(Frame { picture: move picture, shape, time })
+        let (shape, look) = picture.with { x => (x.shape, x.look) }
+        return .Some(Frame { picture: move picture, shape, time, look })
     }
 }
 

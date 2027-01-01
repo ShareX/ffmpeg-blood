@@ -39,6 +39,8 @@ priv const BAND_ROWS: u64 = 112
 /// One picture. It is shared by all that still need it; the last one gives its bands back to the shelf.
 pub struct Store {
     pub shape: Shape
+    /// Not part of the shape: pictures of other colours can be referred to like any others.
+    look: Look = Look {}
     priv bands: Vec<std.sync.Mutex<Option<std.sync.Shared<Band>>>>
     /// How many bands are there, from the top.
     priv ready: std.sync.Atomic<u64>

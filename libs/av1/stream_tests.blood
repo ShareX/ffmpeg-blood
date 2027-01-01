@@ -354,3 +354,43 @@ test "a crew can be closed after a stop in the middle of hidden pictures" {
         crew.close()
     }
 }
+
+/// One 64 x 64 red picture each, made with ffmpeg (libaom-av1): with no colours named, as BT.601 in
+/// the limited range, and as BT.709 in the full range.
+priv const UNNAMED_PICTURE: str = "444b49460000200041563031400040000100000001000000010000000000000024000000000000000000000012000a0a00000002afff9b5f200832141000c00000028000000a0579526e43d93a460228"
+priv const BT601_PICTURE: str = "444b49460000200041563031400040000100000001000000010000000000000027000000000000000000000012000a0d00000002afff9b5f2204040c0832141000c00000028000000a0579526e43d93a460228"
+priv const BT709_PICTURE: str = "444b49460000200041563031400040000100000001000000010000000000000027000000000000000000000012000a0d00000002afff9b5f220404030832141000c00000028000000a057640503171a859812a"
+
+priv fn from_hex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() / 2 { out.push(nibble(s.byte(2 * i)) * 16 + nibble(s.byte(2 * i + 1))) }
+    out
+}
+
+priv fn nibble(b: u8) -> u8 { if b <= '9' { b - '0' } else { b - 'a' + 10 } }
+
+test "a picture tells the matrix and the range that the video names" {
+    provide { std.tasks.PoolTasks } {
+        let cases = [
+            (UNNAMED_PICTURE, Option<u64>.None, Option<bool>.Some(false)),
+            (BT601_PICTURE, Option<u64>.Some(6), Option<bool>.Some(false)),
+            (BT709_PICTURE, Option<u64>.Some(1), Option<bool>.Some(true)),
+        ]
+        for (text, matrix, full) in cases {
+            let d = from_hex(text)
+            let units = Units.plain(d)?
+            let crew = Crew.new(1)
+            let v = Video.new(move units, Options {})
+            match try v.next(crew, d) {
+                .Ok(.Some(f)) => {
+                    assert f.look.matrix == matrix && f.look.full == full
+                    crew.give_back(move f)
+                }
+                .Ok(.None) => { assert false }
+                .Err(Bad { why }) => { assert why == "" }
+            }
+            v.close(crew)
+            crew.close()
+        }
+    }
+}

@@ -658,3 +658,65 @@ test "a crew can be closed after a stop in the middle of hidden pictures" {
         crew.close()
     }
 }
+
+/// One 64 x 64 red picture each, made with ffmpeg (libx265): with no colours named, as BT.601 in
+/// the limited range, and as BT.709 in the full range.
+priv const UNNAMED_PICTURE: str = "0000000140010c01ffff01600000030090000003000003001e9598090000000142010101600000030090000003000003001ea020810596566924caf016808000000300800000030084000000014401c172b422400000012801af1380e53251fff24a8ffec2f3c3d770f40085f8"
+priv const BT601_PICTURE: str = "0000000140010c01ffff01600000030090000003000003001e9598090000000142010101600000030090000003000003001ea020810596566924caf016a04040c08000000300800000030084000000014401c172b422400000012801af1380e53251fff24a8ffec2f3c3d770f40085f8"
+priv const BT709_PICTURE: str = "0000000140010c01ffff01600000030090000003000003001e9598090000000142010101600000030090000003000003001ea020810596566924caf016e04040208000000300800000030084000000014401c172b422400000012801af1380e53251fff812a3ff8eb3c3dcdc740085f8"
+
+priv fn from_hex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() / 2 { out.push(nibble(s.byte(2 * i)) * 16 + nibble(s.byte(2 * i + 1))) }
+    out
+}
+
+priv fn nibble(b: u8) -> u8 { if b <= '9' { b - '0' } else { b - 'a' + 10 } }
+
+test "a picture tells the matrix and the range that the video names" {
+    provide { std.tasks.PoolTasks } {
+        let cases = [
+            (UNNAMED_PICTURE, Option<u64>.None, Option<bool>.Some(false)),
+            (BT601_PICTURE, Option<u64>.Some(6), Option<bool>.Some(false)),
+            (BT709_PICTURE, Option<u64>.Some(1), Option<bool>.Some(true)),
+        ]
+        for (text, matrix, full) in cases {
+            let d = from_hex(text)
+            let units = Units.plain(d)?
+            let crew = Crew.new()
+            let v = Video.new(move units, Options {})
+            match try v.next(crew, d) {
+                .Ok(.Some(f)) => {
+                    assert f.look.matrix == matrix && f.look.full == full
+                    crew.give_back(move f)
+                }
+                .Ok(.None) => { assert false }
+                .Err(Bad { why }) => { assert why == "" }
+            }
+            v.close(crew)
+            crew.close()
+        }
+    }
+}
+
+test "a stream that says nothing about its colours leaves matrix and range open" {
+    provide { std.tasks.PoolTasks } {
+        let f = Form {}
+        let d: Vec<u8> = []
+        sets(f, mut d)
+        picture(f, 0, 19, 0, [], [], false, mut d)
+        let units = Units.plain(d)?
+        let crew = Crew.new()
+        let v = Video.new(move units, Options {})
+        match try v.next(crew, d) {
+            .Ok(.Some(p)) => {
+                assert p.look.matrix == .None && p.look.full == .None
+                crew.give_back(move p)
+            }
+            .Ok(.None) => { assert false }
+            .Err(Bad { why }) => { assert why == "" }
+        }
+        v.close(crew)
+        crew.close()
+    }
+}

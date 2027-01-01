@@ -8,6 +8,16 @@ priv const SWITCHABLE: u64 = 4
 priv const MOST_AREA: u64 = 35_651_584
 priv const MOST_SIDE: u64 = 65_536
 
+/// What the video itself says about the colours of its samples; none where it does not say, which leaves a file's container to tell.
+/// FORK PATCH: #5
+@derive(Copy)
+pub struct Look {
+    /// matrix_coefficients of ITU-T H.273: 1 for BT.709, 5 or 6 for BT.601, 9 for BT.2020.
+    pub matrix: Option<u64> = .None
+    /// Whether samples use all values of their depth; else luma is 16 to 235 in 8 bits.
+    pub full: Option<bool> = .None
+}
+
 /// What a stream has to say about its samples.
 @derive(Copy, Eq)
 pub struct Form {
@@ -316,3 +326,17 @@ priv fn read_tiles(mut r: Reader, d: [u8], mut h: Header) fails { Bad } {
 
 /// Clause 6.4.1: where tile `n` of `1 << log` begins, in blocks of 8x8; `size` is the picture's size in them.
 priv fn tile_start(n: u64, size: u64, log: u64) -> u64 { std.num.min((n * ((size + 7) / 8) >> log) * 8, size) }
+
+/// The colours as the matrix of ITU-T H.273. A key frame always tells the range, and a space that may be unknown.
+pub fn Form.look(f: Form) -> Look {
+    // The spaces of clause 7.2.2: unknown, BT.601, BT.709, SMPTE 170M, SMPTE 240M, BT.2020, reserved.
+    let matrix: Option<u64> = match f.colour_space {
+        1 => .Some(5)
+        2 => .Some(1)
+        3 => .Some(6)
+        4 => .Some(7)
+        5 => .Some(9)
+        _ => .None
+    }
+    Look { matrix, full: .Some(f.full_range) }
+}

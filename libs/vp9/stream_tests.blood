@@ -424,3 +424,43 @@ test "a crew can be closed after a stop in the middle of hidden pictures" {
         crew.close()
     }
 }
+
+/// One 64 x 64 red picture each, made with ffmpeg (libvpx-vp9): with no colours named, as BT.601 in
+/// the limited range, and as BT.709 in the full range.
+priv const UNNAMED_PICTURE: str = "444b4946000020005650393040004000010000000100000001000000000000002b0000000000000000000000824983420003f003f60038241c184a0000306000006c5bffff8888ffffffff30d5ffffffffa8ec20b58800"
+priv const BT601_PICTURE: str = "444b4946000020005650393040004000010000000100000001000000000000002b0000000000000000000000824983426003f003f60038241c184a0000306000006c5bffff8888ffffffff30d5ffffffffa8ec20b58800"
+priv const BT709_PICTURE: str = "444b4946000020005650393040004000010000000100000001000000000000002b0000000000000000000000824983425003f003f60038241c184a00003060000078b9ffff6da37fffffd731ffffffff4a6873f4ba2000"
+
+priv fn from_hex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() / 2 { out.push(nibble(s.byte(2 * i)) * 16 + nibble(s.byte(2 * i + 1))) }
+    out
+}
+
+priv fn nibble(b: u8) -> u8 { if b <= '9' { b - '0' } else { b - 'a' + 10 } }
+
+test "a picture tells the matrix and the range that the video names" {
+    provide { std.tasks.PoolTasks } {
+        let cases = [
+            (UNNAMED_PICTURE, Option<u64>.None, Option<bool>.Some(false)),
+            (BT601_PICTURE, Option<u64>.Some(6), Option<bool>.Some(false)),
+            (BT709_PICTURE, Option<u64>.Some(1), Option<bool>.Some(true)),
+        ]
+        for (text, matrix, full) in cases {
+            let d = from_hex(text)
+            let units = Packets.of_ivf(d)?
+            let crew = Crew.new()
+            let v = Video.new(move units, Options {})
+            match try v.next(crew, d) {
+                .Ok(.Some(f)) => {
+                    assert f.look.matrix == matrix && f.look.full == full
+                    crew.give_back(move f)
+                }
+                .Ok(.None) => { assert false }
+                .Err(Bad { why }) => { assert why == "" }
+            }
+            v.close(crew)
+            crew.close()
+        }
+    }
+}

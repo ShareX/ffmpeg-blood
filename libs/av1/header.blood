@@ -15,6 +15,16 @@ priv const MOST_HIGH: u64 = 8704
 /// Which filters or frames none of the seven references is.
 priv const NO_PRIMARY: u64 = 7
 
+/// What the video itself says about the colours of its samples; none where it does not say, which leaves a file's container to tell.
+/// FORK PATCH: #5
+@derive(Copy)
+pub struct Look {
+    /// matrix_coefficients of ITU-T H.273: 1 for BT.709, 5 or 6 for BT.601, 9 for BT.2020.
+    pub matrix: Option<u64> = .None
+    /// Whether samples use all values of their depth; else luma is 16 to 235 in 8 bits.
+    pub full: Option<bool> = .None
+}
+
 /// What a sequence header says (5.5).
 @derive(Copy, Eq)
 pub struct Sequence {
@@ -890,4 +900,10 @@ priv fn Header.skip_frames(mut h: Header, d: [u8], mut r: Reader, s: Sequence) f
     }
     h.skip_refs = [std.num.min(before, after).to_i8(), std.num.max(before, after).to_i8()]
     h.skip_mode = r.flag(d)?
+}
+
+/// The colours as the sequence header tells them. It always tells the range.
+pub fn Sequence.look(s: Sequence) -> Look {
+    // 2 is unspecified and 3 reserved.
+    Look { matrix: if s.matrix == 2 || s.matrix == 3 { .None } else { .Some(s.matrix) }, full: .Some(s.full) }
 }
