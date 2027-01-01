@@ -158,3 +158,71 @@ priv fn animate_to(q: Wish, fd: std.os.Fd, stdin: bool, data: [u8], rate: (u64, 
     if std.sys.Fs.write_at(fd, 0, animation_head(written, alpha)?)? != 21 { fail Bad { why: "cannot write the header of the animation" } }
     Report { pictures: count, bytes: written }
 }
+
+// FORK PATCH: #10. Handing in pictures one at a time.
+
+/// An animation that is made picture by picture: [[Animation.new]], then [[Animation.push]] for every picture and
+/// [[Animation.finish]] at the end. It holds one picture, and writes the same bytes as [[animate]].
+pub struct Animation {
+    priv q: Wish, priv rate: (u64, u64), priv before: Vec<u8> = [], priv out: std.bytes.Bytes
+    /// The last picture that differs, waiting until it is known how long it is shown.
+    priv waiting: Option<(Coded, Rect, u64)> = .None
+    priv count: u64 = 0, priv written: u64 = 0, priv alpha: bool = false
+}
+
+/// `rate` is pictures per second as a fraction; `loops` is how often the animation plays, 0 for ever.
+pub fn Animation.new(q: Wish, rate: (u64, u64), loops: u64) -> Animation fails { Bad } {
+    if q.w == 0 || q.h == 0 || q.w > 16383 || q.h > 16383 { fail Bad { why: "a side of a WebP picture is 1 to 16383 pixels" } }
+    if rate.0 == 0 || rate.1 == 0 { fail Bad { why: "the rate must not be 0" } }
+    if loops > 65535 { fail Bad { why: "at most 65535 loops" } }
+    let out = std.bytes.Bytes.new()
+    animation_begin(mut out, q.w, q.h, loops)
+    Animation { q, rate, out: move out }
+}
+
+/// Hands in the next picture, [[Wish.size]] bytes. `fd` is the same open file for every call; it must be a file that can be
+/// written at any place, and empty at the first call.
+pub fn Animation.push(mut a: Animation, px: [u8], fd: std.os.Fd, threads: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Bad } {
+    let q = a.q
+    if px.len() != q.size() { fail Bad { why: "a picture has ${q.size()} bytes, not ${px.len()}" } }
+    let r: Option<Rect> = if a.count == 0 { .Some(Rect { x: 0, y: 0, w: q.w, h: q.h }) } else { changed(a.before.view_of(), px, q) }
+    if r is .Some(r) {
+        let m = Maker.new()
+        let c = m.code(cut_out(px, q, r), Wish { w: r.w, h: r.h, ..q }, threads)?
+        a.emit()?
+        a.alpha = a.alpha || c.alpha
+        a.waiting = .Some((move c, r, a.count))
+    }
+    a.count += 1
+    a.before.clear()
+    a.before.push_bytes(px)
+    a.write(fd)?
+}
+
+priv fn Animation.emit(mut a: Animation) fails { Bad } {
+    let held = std.mem.replace(mut a.waiting, .None)
+    if move held is .Some((w, place, since)) {
+        animation_picture(mut a.out, w, Place { x: place.x, y: place.y, w: place.w, h: place.h, duration: time_of(a.count, a.rate) - time_of(since, a.rate) })?
+    }
+}
+
+priv fn Animation.write(mut a: Animation, fd: std.os.Fd) needs { std.sys.Fs } fails { Bad } {
+    try { std.sys.Fs.write_all(fd, a.out.view_of())? } catch { std.sys.IoError { .. } => fail Bad { why: "cannot write the animation" } }
+    a.written += a.out.len()
+    a.out.clear()
+}
+
+/// Ends the file and says how many pictures and bytes it has. It may be called at any point: the animation then ends after the
+/// pictures handed in so far.
+pub fn Animation.finish(mut a: Animation, fd: std.os.Fd) -> Report needs { std.sys.Fs } fails { Bad } {
+    if a.count == 0 { fail Bad { why: "no picture was handed in" } }
+    a.emit()?
+    a.write(fd)?
+    try {
+        if std.sys.Fs.write_at(fd, 0, animation_head(a.written, a.alpha)?)? != 21 { fail Bad { why: "cannot write the header of the animation" } }
+    } catch {
+        std.sys.IoError { .. } => fail Bad { why: "cannot write the animation" },
+        Bad { why } => fail Bad { why: why.clone() },
+    }
+    Report { pictures: a.count, bytes: a.written }
+}
