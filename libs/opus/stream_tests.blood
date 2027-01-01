@@ -1,0 +1,67 @@
+// FORK PATCH: #12.
+namespace opus
+
+fn stream_sound(n: u64, channels: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let s: u64 = 7
+    for i in 0..n {
+        for c in 0..channels {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let saw = ((i * (3 + c)) % 200).to_f32() / 400.0 - 0.25
+            // A click now and then, for the short windows.
+            let click: f32 = if i % 9973 < 32 { 0.5 } else { 0.0 }
+            out.push(saw + click + (s >> 56).to_f32() / 4096.0)
+        }
+    }
+    out
+}
+
+fn float_wav(x: Vec<f32>, channels: u64, rate: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    let size = x.len() * 4
+    b.push_str("RIFF")
+    b.push_u32_le((36 + size).to_u32())
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(3)
+    b.push_u16_le(channels.to_u16())
+    b.push_u32_le(rate.to_u32())
+    b.push_u32_le((rate * channels * 4).to_u32())
+    b.push_u16_le((channels * 4).to_u16())
+    b.push_u16_le(32)
+    b.push_str("data")
+    b.push_u32_le(size.to_u32())
+    for i in 0..x.len() { b.push_u32_le(x[i].to_bits()) }
+    b
+}
+
+fn hand_in(move s: Stream, x: Vec<f32>) -> Vec<u8> fails { Bad } {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < x.len() {
+        let to = std.num.min(at + 2 * 4411, x.len())
+        out.push_bytes(s.push(x.view_of()[at..to])?.view_of())
+        at = to
+    }
+    out.push_bytes(s.finish()?.view_of())
+    out
+}
+
+test "stream: samples handed in give the file of the command, also when stopped halfway" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let all = stream_sound(500000, 2)
+        let stem = "opus-stream-${std.perf.now_ns()}"
+        // Three parts, a little more than one, exactly one, and less than one frame.
+        for n in [500000u64, 231000, 230280, 100] {
+            let x: Vec<f32> = []
+            for i in 0..n * 2 { x.push(all[i]) }
+            let (wav, one) = ("$stem.wav", "$stem.opus")
+            std.sys.Fs.write(wav, std.bytes.Bytes.into_vec(float_wav(x.clone(), 2, 48000)))?
+            assert run(["encode", wav.clone(), "--bitrate", "96k", "-o", one.clone()], 2) == 0
+            let made = hand_in(Stream.new(2, 96000)?, x)?
+            assert std.sys.Fs.read(one)? == made
+            std.sys.Fs.remove(wav)?
+            std.sys.Fs.remove(one)?
+        }
+    }
+}

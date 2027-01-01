@@ -299,11 +299,18 @@ priv fn Coder.share(mut c: Coder, rate: u64, channels: u64, count: u64, k: Knobs
 
 /// Codes part `k` into `c.out` as whole pages.
 priv fn Coder.part(mut c: Coder, j: Order, t: Turns, sums: [u32], input: std.os.Fd, k: u64) needs { std.sys.Fs } fails { Bad } {
+    let count = std.num.min(PART, j.count - k * PART)
+    if !c.load(j, input, k, count * FRAME) { fail Bad { why: "cannot read the input" } }
+    c.code(j, t, sums, k)?
+}
+
+/// Codes the samples of part `k`, which are in `c.x`, into `c.out`.
+// FORK PATCH: #12. Apart from reading, so that [[Stream]] can code samples that were handed in.
+priv fn Coder.code(mut c: Coder, j: Order, t: Turns, sums: [u32], k: u64) fails { Bad } {
     let first = k * PART
     let count = std.num.min(PART, j.count - first)
     let channels = j.wav.f.channels
     c.out.clear()
-    if !c.load(j, input, k, count * FRAME) { fail Bad { why: "cannot read the input" } }
     c.look(t, channels, count, j.knobs)
     c.share(j.rate, channels, count, j.knobs)
     c.press.start()
@@ -361,4 +368,93 @@ pub fn encode(j: Order, t: Turns, input: std.os.Fd, output: std.os.Fd, mut coder
     }
     if fault is .Some(why) { fail Bad { why: why.clone() } }
     sum
+}
+
+// FORK PATCH: #12. Samples that are handed in as they come, without a WAV file.
+
+/// Opus in an Ogg stream from samples at 48000 Hz: [[Stream.new]], then [[Stream.push]] for every piece and [[Stream.finish]].
+/// The bytes that come back, one after another, are the file; they are the same as the command writes for the same sound.
+/// A part of 4.8 s is coded when sound after it has come in, and no more than that is held. One thread does the work.
+pub struct Stream {
+    priv channels: u64, priv rate: u64, priv knobs: Knobs, priv turns: Turns, priv sums: Vec<u32>, priv coder: Coder
+    /// Samples of each channel from `base` on, at the scale of 16 bits.
+    priv held: Vec<Vec<f32>>, priv base: u64 = 0, priv total: u64 = 0, priv next: u64 = 0
+    priv begun: bool = false, priv done: bool = false
+}
+
+/// 1 or 2 channels; `rate` is 32000 to 256000 bits a second. Other sample rates than 48000 Hz go through the package
+/// `resample` first.
+pub fn Stream.new(channels: u64, rate: u64) -> Stream fails { Bad } {
+    if channels < 1 || channels > 2 { fail Bad { why: "$channels channels; one and two are supported" } }
+    if rate < 32000 || rate > 256000 { fail Bad { why: "the bit rate must be from 32000 to 256000" } }
+    let held: Vec<Vec<f32>> = []
+    for _ in 0..channels { held.push([]) }
+    Stream { channels, rate, knobs: Knobs {}, turns: Turns.new(), sums: checksum_tables(), coder: Coder.new(.None), held: move held }
+}
+
+/// Hands in samples from -1 to 1, channels in turn. Returns the pages that are ready, which may be none.
+pub fn Stream.push(mut s: Stream, samples: [f32]) -> std.bytes.Bytes fails { Bad } {
+    let n = s.channels
+    if s.done { fail Bad { why: "the stream is finished" } }
+    if samples.len() % n != 0 { fail Bad { why: "a sample of every channel is needed" } }
+    let more = samples.len() / n
+    if s.total + more > 48000 * 100000 { fail Bad { why: "more than 27 hours of sound" } }
+    for c in 0..n {
+        for i in 0..more { s.held[c].push(std.f32.min(std.f32.max(samples[i * n + c], -4.0), 4.0) * 32768.0) }
+    }
+    s.total += more
+    let out = s.head()
+    // A part is not the last one when a frame follows it.
+    while s.total + DELAY > (s.next + 1) * PART * FRAME { s.part(std.u64.MAX / 4, mut out)? }
+    move out
+}
+
+/// Codes what is left and returns the last pages. It may be called at any point: the sound then ends with the samples handed in
+/// so far.
+pub fn Stream.finish(mut s: Stream) -> std.bytes.Bytes fails { Bad } {
+    if s.done { fail Bad { why: "the stream is finished" } }
+    if s.total == 0 { fail Bad { why: "there is no sound" } }
+    s.done = true
+    let out = s.head()
+    let count = frames_for(s.total)
+    while s.next * PART < count { s.part(count, mut out)? }
+    move out
+}
+
+priv fn Stream.head(mut s: Stream) -> std.bytes.Bytes {
+    if s.begun { return std.bytes.Bytes.new() }
+    s.begun = true
+    head_pages(s.sums.view_of(), s.channels, 48000)
+}
+
+/// Codes the next part of a stream of `count` frames.
+priv fn Stream.part(mut s: Stream, count: u64, mut out: std.bytes.Bytes) fails { Bad } {
+    let k = s.next
+    let first = k * PART * FRAME
+    let n = std.num.min(PART, count - k * PART) * FRAME
+    let skip: u64 = if first >= PAST { 0 } else { PAST - first }
+    let from = first + skip - PAST
+    let end = std.num.min(first + n, s.total)
+    let have = if end > from { end - from } else { 0 }
+    for ch in 0..s.channels {
+        std.slice.fill(mut s.coder.x[ch].items.slice_mut(0, skip), 0.0)
+        std.slice.fill(mut s.coder.x[ch].items.slice_mut(skip + have, PAST + n), 0.0)
+        for i in 0..have { s.coder.x[ch][skip + i] = s.held[ch][from - s.base + i] }
+    }
+    let f = loud.Format { kind: .F32, channels: s.channels, rate: 48000, mask: 0 }
+    let j = Order { wav: Plain { f, at: 0, stored: s.total, frames: s.total }, rise: .None, rate: s.rate, count, out_at: 0, knobs: s.knobs }
+    s.coder.code(j, s.turns, s.sums.view_of(), k)?
+    out.push_bytes(s.coder.out.view_of())
+    s.next += 1
+    // The next part looks some samples back.
+    let keep = (k + 1) * PART * FRAME - PAST
+    if keep > s.base && keep <= s.total {
+        let gone = keep - s.base
+        for ch in 0..s.channels {
+            let rest: Vec<f32> = []
+            for i in gone..s.held[ch].len() { rest.push(s.held[ch][i]) }
+            s.held[ch] = move rest
+        }
+        s.base = keep
+    }
 }
