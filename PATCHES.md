@@ -19,6 +19,8 @@ Check this list against the branch: `git log --no-merges b4c3cc8d..sharex`.
 | # | Where | What was wrong | Our issue | Commits | Upstream |
 |---|---|---|---|---|---|
 | 1 | `libs/hevc/intra.blood` | With Blood 0.0.25 a program for Windows that holds the H.265 decoder as `hevcenc` uses it does not link (`__udivti3`). The test "the decoder of this repository gets the encoder's own pictures of a page that is scrolled" shows it | Issues are off on the fork | `6892abe`, `95feeb5` | [alecharmon/smear#94](https://github.com/alecharmon/smear/pull/94), open. Drop it once upstream has it, or once Blood 0.0.26 is pinned |
+| 2 | `libs/{mp4,mkv,h264,hevc,vp9,av1}` | A project that fetches these libraries also checked the command and the fuzzer inside them, and a fetched package may not wire `std.sys.Host`. A plain `blood check` or `blood lint` of that project shows it | Issues are off on the fork | `4edc936` | Pull request to follow |
+| 3 | `libs/{mp4,mkv,subs,h264,hevc,vp9,av1}/package.blood` | `mp4` and `mkv` did not allow the `.Scheduler` their threaded functions need, so no project could grant it. The same check shows it | Issues are off on the fork | `a62f851` | Pull request to follow |
 
 ## Rules
 
