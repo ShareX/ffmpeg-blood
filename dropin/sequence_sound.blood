@@ -1,8 +1,8 @@
-/// An independent WAV soundtrack for a numbered PNG sequence.
+/// An independent WAV soundtrack for a PNG sequence.
 namespace dropin
 
 fn sequence_with_sound(c: Command) -> bool {
-    c.inputs.len() == 2 && ending_of(c.inputs[0].name) == "png" && c.inputs[0].name.contains("%") &&
+    c.inputs.len() == 2 && ending_of(c.inputs[0].name) == "png" && (c.inputs[0].name.contains("%") || c.inputs[0].asks("pattern_type") == "glob") &&
         ending_of(c.inputs[1].name) == "wav" && is_plain(c.inputs[0].name) && is_plain(c.inputs[1].name)
 }
 

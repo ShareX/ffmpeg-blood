@@ -79,13 +79,22 @@ pub fn Kept.put_back(k: Kept) needs { std.sys.Fs, std.sys.Process, dropin.system
     dropin.system.feed_stdin(k.folder)
 }
 
+pub struct WavePipe { head: Vec<u8>, offset: u64, codec: str }
+
 /// Writes a finished file to standard output. Gives the number of the error that stopped it, or zero.
-pub fn pour_out(path: str) -> i32 needs { std.sys.Fs, dropin.system.Kernel } fails { Hand } {
+pub fn pour_out(path: str, told: Told) -> i32 needs { std.sys.Fs, dropin.system.Kernel } fails { Hand } {
     let (fd, input) = open_plain(path)?
     defer std.sys.Fs.close_quiet(move fd)
     let at: u64 = 0
-    while at < input.size {
-        let b = piece(fd, at, std.num.min(input.size - at, 1_048_576))?
+    let end = input.size
+    if told.wave is .Some(w) {
+        at = w.offset
+        end = at + told.audio
+        let code = dropin.system.write_out(w.head)
+        if code != 0 { return code }
+    }
+    while at < end {
+        let b = piece(fd, at, std.num.min(end - at, 1_048_576))?
         if b.is_empty() { break }
         let code = dropin.system.write_out(b.view_of())
         if code != 0 { return code }
@@ -96,9 +105,13 @@ pub fn pour_out(path: str) -> i32 needs { std.sys.Fs, dropin.system.Kernel } fai
 
 /// What ffmpeg says when its output cannot be written.
 pub fn broken_words(format: str, code: i32) -> str {
+    broken_stream(format, code, .None)
+}
+
+pub fn broken_stream(format: str, code: i32, wave: Option<WavePipe>) -> str {
     let why = match code { 32 => "Broken pipe", 28 => "No space left on device", 9 => "Bad file descriptor", 27 => "File too large", 5 => "Input/output error", _ => "Error number $code occurred" }
     let out = "[out#0/$format @ 0x0] "
-    let from = match format { "rawvideo" => "vost#0:0/rawvideo", "yuv4mpegpipe" => "vost#0:0/wrapped_avframe", _ => "aost#0:0/pcm_$format" }
+    let from = match format { "rawvideo" => "vost#0:0/rawvideo", "yuv4mpegpipe" => "vost#0:0/wrapped_avframe", _ => if wave is .Some(w) { "aost#0:0/${w.codec}" } else { "aost#0:0/pcm_$format" } }
     "[$from @ 0x0] Error submitting a packet to the muxer: $why\n${out}Error muxing a packet\n${out}Error writing trailer: $why\n${out}Error closing file: $why\n"
 }
 

@@ -71,13 +71,17 @@ priv fn Stream.line(s: Stream, i: u64) -> str fails { Hand } {
 }
 
 /// All of it.
-pub fn Report.speech(r: Report, banner: bool) -> str fails { Hand } {
+pub fn Report.speech(r: Report, banner: bool, input_only: bool = false) -> str fails { Hand } {
     for s in r.streams {
         if s.closed != "" { fail hand(s.closed) }
         if !s.known.is_empty() { fail hand("of pictures only the size is told here") }
         for (_, why) in s.doubts { fail hand(why) }
     }
-    for s in r.streams { if s.codec == "av1" { fail hand("the decoder for AV1 tells its version") } }
+    // An input-only inspection reads stream headers without starting an
+    // external decoder. It has no decoder version of its own to print.
+    if !input_only {
+        for s in r.streams { if s.codec == "av1" { fail hand("the decoder for AV1 tells its version") } }
+    }
     if r.odd_chapters != "" { fail hand(r.odd_chapters) }
     // A new line in a text has a form of its own there.
     for s in r.streams { for (_, x) in s.tags { if x.contains("\n") || x.contains("\t") { fail hand("a text in the input has several lines") } } }

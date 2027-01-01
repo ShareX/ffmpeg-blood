@@ -398,6 +398,8 @@ pub struct Change {
     /// Where the part begins and how long it is, in samples: of the input, or with `late` of the output.
     pub from: u64 = 0
     pub long: Option<u64> = .None
+    /// A seek before -i followed by an output limit can trim at both rates.
+    pub output_limit: Option<u64> = .None
     /// Factors for the volume, one after the other.
     pub gain: Option<f64> = .None
     pub norm: Option<Norm> = .None
@@ -446,7 +448,8 @@ priv fn sound_steps(s: Source, c: Change, g: Goal, place: str, mut steps: u64) -
     if cut {
         if c.from >= now.wav.frames { fail hand("the part begins behind the end of ${s.path}") }
         now.wav.data_at += c.from * now.wav.f.frame()
-        now.wav.frames = std.num.min(now.wav.frames - c.from, c.long ?? std.u64.MAX)
+        now.wav.frames -= c.from
+        if c.output_limit is .None { now.wav.frames = std.num.min(now.wav.frames, c.long ?? std.u64.MAX) }
     }
     if c.gain is .Some(x) {
         // The result gets more bits than the samples have: then the product must not be rounded to those first.
@@ -481,7 +484,7 @@ priv fn sound_steps(s: Source, c: Change, g: Goal, place: str, mut steps: u64) -
     // Encoders read whole files, so a part has to become one.
     let window = now.wav.data_at != Middle.of(now.path)?.wav.data_at || now.wav.frames != Middle.of(now.path)?.wav.frames
     if now.wav.f != f || window || (g.coding == .Wav && now.path == s.path) {
-        now = convert_to(now, f, between(place, steps))?
+        now = convert_to(now, f, between(place, steps), c.output_limit ?? std.u64.MAX)?
         steps += 1
     }
     write_sound(s, now, c, g, place)?
@@ -489,17 +492,20 @@ priv fn sound_steps(s: Source, c: Change, g: Goal, place: str, mut steps: u64) -
 }
 
 /// Writes the part of a WAV file that counts as a new one with the format `f`.
-priv fn convert_to(m: Middle, f: resample.Format, to: str) -> Middle needs { std.sys.Fs, std.tasks.Tasks } fails { Hand } {
+priv fn convert_to(m: Middle, f: resample.Format, to: str, limit: u64 = std.u64.MAX) -> Middle needs { std.sys.Fs, std.tasks.Tasks } fails { Hand } {
     let input = std.sys.Fs.open(m.path, .Read) catch { _ => fail hand("${m.path} cannot be read") }
     defer std.sys.Fs.close_quiet(move input)
     let output = std.sys.Fs.open(to, .ReadWriteCreateTrunc) catch { _ => fail hand("the folder of the output cannot be written") }
     defer std.sys.Fs.close_quiet(move output)
     try {
         let p = resample.Plan.new(m.wav.f, f, false)?
-        let (head, tail) = resample.new_header(f, p.shape.count(m.wav.frames), false)
+        // A bounded conversion starts with the first sample left by -ss.
+        // The filter has no earlier samples, but it can read ahead past -t.
+        p.mirror_start = limit != std.u64.MAX
+        let (head, tail) = resample.new_header(f, std.num.min(p.shape.count(m.wav.frames), limit), false)
         std.sys.Fs.write_all(output, head)?
         let workers = resample.make_workers(p, std.tasks.Tasks.width())
-        let n = resample.convert_file(p, input, m.wav, output, head.len(), mut workers)?
+        let n = resample.convert_file(p, input, m.wav, output, head.len(), mut workers, limit)?
         if !tail.is_empty() { let _ = std.sys.Fs.write_at(output, head.len() + n * f.frame(), tail)? }
     } catch {
         resample.Bad { why } => fail hand(why)
@@ -782,12 +788,24 @@ pub fn sound_job(mut c: Command, w: Wish, format: str, place: str, mut what: str
             // With no explicit start, the input and output duration filters
             // count late frames differently. A seek can also leave a partial
             // Opus frame at the start of the output filter.
-            if gap >= us || (gap > 0 && part.skip is .None && (part.seek is .None || (part.late && gap > 1000))) {
+            if gap >= us || (gap > 0 && part.skip is .None && (part.seek is .None || (part.late && gap > 1000 && p.opus_clock is .None))) {
                 fail hand("the audio begins after the seek")
             }
             if us % 1000 != 0 { fail hand("a fractional millisecond packet cut") }
             let length = if part.seek is .Some(_) && part.late { us } else { us - gap }
+            if gap > 0 && part.late && p.opus_clock is .Some((step, skip)) {
+                // With -ss before -i and -t after it, ffmpeg counts the
+                // samples it can write until the next decoded frame starts
+                // past the limit. Pre-skip shortens the first frame, as do
+                // the 16 samples buffered when resampling to 16 kHz.
+                let held = skip + if g.rate == s.rate { 0 } else { 16 * (s.rate / g.rate) }
+                let packets = (samples_of(us - gap, s.rate) + held + step - 1) / step
+                length = std.num.min(length, (packets * step - held) * 1_000_000 / s.rate)
+            }
             change.long = .Some(samples_of(length, clock))
+            if part.seek is .Some(_) && part.late && g.rate != s.rate {
+                change.output_limit = .Some(samples_of(length, g.rate))
+            }
         }
         // A short input tail can leave the resampler with no output.
         if !change.late && g.rate != s.rate &&
@@ -920,7 +938,9 @@ pub fn sound_job(mut c: Command, w: Wish, format: str, place: str, mut what: str
         if opening != "" { std.sys.Stdio.write_err_bytes(opening) ?? () }
         return Told { format: "null", more: text, until: .Some(mp4.scale(frames, 1_000_000, g.rate) ?? 0), audio: frames * g.channels * depth / 8 }
     }
-    if clean { s.tags = Tags {} }
+    let pipe = format == "wav" && is_stdout(c.outputs[0].name)
+    let notes = if pipe && !clean { s.tags.for_wav() } else { [] }
+    if clean || pipe { s.tags = Tags {} }
     let frames = make_sound(s, change, g, place)?
     if clean {
         // Decoders can supply their own WAV header when no conversion
@@ -939,6 +959,16 @@ pub fn sound_job(mut c: Command, w: Wish, format: str, place: str, mut what: str
     let told = Told { format: format.clone(), until: .Some(mp4.scale(frames, 1_000_000, g.rate) ?? 0), audio: frames * g.channels * depth / 8 }
     let size = std.sys.Fs.stat(place) catch { _ => fail hand("the output cannot be written") }
     told.size = .Some(size.len)
+    if pipe {
+        // Validate the whole staged file before committing anything to stdout.
+        let w = Middle.of(place)?.wav
+        if w.frames != frames || w.f.frame() * frames != told.audio || w.data_at + told.audio > size.len {
+            fail hand("unexpected WAV data length")
+        }
+        let head = resample.pipe_header(w.f, notes)
+        told.size = .Some(head.len() + told.audio)
+        told.wave = .Some(WavePipe { head: move head, offset: w.data_at, codec: asked.clone() })
+    }
     // Bytes of the sound itself, without heads and tables.
     if coding == .Aac {
         let (m, _) = open_as_written(place)?

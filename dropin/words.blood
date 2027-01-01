@@ -57,6 +57,7 @@ priv fn words() -> Vec<Word> { [
     Word { name: "vcodec", shape: .Value, means: "c", kind: "v" },
     Word { name: "metadata", shape: .Value, streams: true, many: true },
     Word { name: "framerate", shape: .Value },
+    Word { name: "pattern_type", shape: .Value },
     Word { name: "video_size", shape: .Value },
     Word { name: "draw_mouse", shape: .Value },
     Word { name: "scodec", shape: .Value, means: "c", kind: "s" },

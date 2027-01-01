@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check timestamps, content and fallback for numbered PNG inputs. Run sequence.py SMEAR."""
+"""Check timestamps, content and fallback for numbered and globbed PNG inputs. Run sequence.py SMEAR."""
 from fractions import Fraction
 import json
 import os
@@ -87,7 +87,50 @@ def check(tool, root):
     assert not movie.exists()
 
 
+def check_glob(tool, root):
+    frames = root / "render dir"
+    frames.mkdir()
+    for name, level in (("2", 130), ("10", 70), ("1", 30), ("x", 190), (".skip", 250)):
+        (frames / (name + ".png")).write_bytes(png(level))
+    movie = root / "movie.mp4"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SMEAR_") and k != "FFREPORT"}
+    env.update(PATH=str(root / "empty"), SMEAR_USE="ours", SMEAR_SAY="1")
+
+    def run(pattern, expected=None, flags=("-pattern_type", "glob")):
+        movie.unlink(missing_ok=True)
+        inp = ["-framerate", "24", *flags, "-i", str(frames / pattern)]
+        p = subprocess.run([tool, *inp, "-c:v", "libx264", "-pix_fmt", "yuv420p", movie],
+                           env=env, capture_output=True, timeout=20)
+        assert not list(root.glob(".*smear*")), p.stderr
+        if expected is None:
+            assert p.returncode == 127 and not movie.exists(), (pattern, p.stderr)
+            assert b"unexpectedly" not in p.stderr
+            return
+        assert p.returncode == 0 and b"done by smear" in p.stderr, p.stderr
+        for args in (inp, ["-i", movie]):
+            raw = subprocess.check_output(["ffmpeg", "-v", "error", *args,
+                                           "-pix_fmt", "gray", "-f", "rawvideo", "-"])
+            assert len(raw) == len(expected) * 64 * 48
+            assert all(abs(a - b) <= 4 for a, b in zip(raw[::64 * 48], expected))
+
+    run("*.png", [30, 70, 130, 190])
+    run("?.png", [30, 130, 190])
+    run("[12]*.png", [30, 70, 130])
+    run("[12].png")
+    run("1.png")
+    run(".*.png", [250])
+    run("missing*.png")
+    run("*.png", flags=())
+    run("*.png", flags=("-pattern_type", "none"))
+    run("*.png", flags=("-pattern_type", "glob", "-start_number", "2"))
+    run("{1,2}.png")
+    (frames / "bad.png").write_bytes(b"damaged")
+    run("*.png")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         check(Path(sys.argv[1]).resolve(), Path(directory))
+        if os.name == "posix":
+            check_glob(Path(sys.argv[1]).resolve(), Path(directory))
     print("PNG sequence checks passed")

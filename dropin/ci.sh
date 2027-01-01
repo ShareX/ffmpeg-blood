@@ -27,6 +27,7 @@ test "$(/tmp/smear --skills)" = smear
 /tmp/smear --skill | cmp - .agents/skills/smear/SKILL.md
 /tmp/smear --skill smear | cmp - .agents/skills/smear/SKILL.md
 test "$(SMEAR_FFMPEG=/bin/echo /tmp/smear -i --skill output.mkv)" = "-i --skill output.mkv"
+python3 dropin/tools/cancel.py /tmp/smear
 status=0
 for p in $packages; do
     # The tests of mp4 are written for a build with all checks.

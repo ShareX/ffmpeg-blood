@@ -35,6 +35,9 @@ pub fn run(move given: Vec<std.bytes.Bytes>, tls: bool) -> u8 needs { std.sys.En
     // Informational queries answer locally when no ffmpeg is installed; with
     // ffmpeg present (or named) the established handoff stays untouched.
     if is_query(args) && answers_locally(s, find_other(s) is .Some(_)) && answer_query(args) { return 0 }
+    if s.wish != .Theirs && inspection(args) is .Some((name, show)) && std.sys.Env.var("FFREPORT") is .None {
+        return inspect_input(s, args, part, name, show)
+    }
     let r = try prepare(s, args, tls, part)
     match move r {
         .Ok(x) => if part is .Some(words) { finish(s, move x, dropin.system.Note.of(words[1])) } else { watch(s, args, move x) }
@@ -97,6 +100,19 @@ priv fn watch(s: Setting, args: Vec<std.bytes.Bytes>, move x: Ready) -> u8 needs
     let told = note.read()
     let out = if end == .Status(0) { Option<u64>.Some(0) } else { flowed(x.place) }
     if end == .Status(0) {
+        // Only the process the caller started can publish files. In particular,
+        // a worker that outlives SIGKILL on macOS must never rename an output.
+        if x.place.name != "-" {
+            let (kind, what) = split_at(told, "\n")
+            let kept = try x.place.publish(kind)
+            if kept is .Err(Hand { why }) {
+                x.place.sweep()
+                broom.dismiss(true)
+                x.kept.put_back()
+                return hand_over(s, args, why)
+            }
+            if s.say { std.sys.Stdio.eprintln("smear: done by smear: $what") }
+        }
         x.place.sweep()
         x.kept.forget()
         broom.dismiss(false)
@@ -144,8 +160,10 @@ priv fn watch(s: Setting, args: Vec<std.bytes.Bytes>, move x: Ready) -> u8 needs
 priv fn finish(s: Setting, move x: Ready, note: dropin.system.Note) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, dropin.system.Kernel, mp4.Blocks, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Unix, net.Secure } {
     let r = try do_it(s, mut x, note)
     match move r {
-        .Ok(what) => {
-            if s.say { std.sys.Stdio.eprintln("smear: done by smear: $what") }
+        .Ok(done) => {
+            let (what, kind) = move done
+            if x.place.name != "-" { note.write("${kind}\n$what") }
+            else if s.say { std.sys.Stdio.eprintln("smear: done by smear: $what") }
             dropin.system.leave(0)
         }
         .Err(Hand { why }) => {
@@ -201,7 +219,7 @@ priv fn prepare(s: Setting, args: Vec<std.bytes.Bytes>, tls: bool, part: Option<
         Place { name: if aside { "-" } else { c.outputs[0].name.clone() }, temp: words[2].clone(), folder: words[3].clone(), room: words[4].clone() }
     } else if aside {
         // Only what can be written from its first byte to its last goes to standard output, and it goes there when all of it is right.
-        if format != "null" && format != "s16le" && format != "s24le" && format != "f32le" && format != "rawvideo" && format != "yuv4mpegpipe" && Script.of_format(format) is .None { fail hand("$format goes to standard output") }
+        if format != "null" && format != "wav" && format != "s16le" && format != "s24le" && format != "f32le" && format != "rawvideo" && format != "yuv4mpegpipe" && Script.of_format(format) is .None { fail hand("$format goes to standard output") }
         let folder = hidden_folder("out")?
         Place { name: "-", temp: "$folder/out", folder }
     } else { Place.of(c.outputs[0].name, m.over)? }
@@ -222,7 +240,7 @@ priv fn prepare(s: Setting, args: Vec<std.bytes.Bytes>, tls: bool, part: Option<
 }
 
 /// Does the job if it can, and says which one it was. Whatever fails here leaves nothing behind, so ffmpeg can begin anew.
-priv fn do_it(s: Setting, mut x: Ready, note: dropin.system.Note) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, dropin.system.Kernel, mp4.Blocks, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Unix, net.Secure } fails { Hand } {
+priv fn do_it(s: Setting, mut x: Ready, note: dropin.system.Note) -> (str, str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, dropin.system.Kernel, mp4.Blocks, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Unix, net.Secure } fails { Hand } {
     let what = ""
     // Files beside the one that the command names, for jobs that make many.
     let batch: Option<Batch> = .None
@@ -244,25 +262,26 @@ priv fn do_it(s: Setting, mut x: Ready, note: dropin.system.Note) -> str needs {
         let told = done?
         // The one check that keeps an option from being ignored in silence, whatever a job forgot.
         if x.c.leftover() is .Some(y) { fail hand("$y is not used by the job that would do this") }
-        if batch is .Some(b) { b.keep()? }
+        if batch is .Some(b) { b.record(x.place)? }
         if x.place.name == "-" {
             if x.format != "null" && !told.flowed {
+                if x.format == "wav" && told.wave is .None { fail hand("no WAV header for the pipe") }
                 note.write(POURED)
-                let code = pour_out(x.place.temp)?
+                let code = pour_out(x.place.temp, told)?
                 if code != 0 {
-                    if x.m.errors { std.sys.Stdio.write_err_bytes("${broken_words(x.format, code)}${if x.m.info { "Conversion failed!\n" } else { "" }}") ?? () }
+                    if x.m.errors { std.sys.Stdio.write_err_bytes("${broken_stream(x.format, code, told.wave)}${if x.m.info { "Conversion failed!\n" } else { "" }}") ?? () }
                     fail hand(" $code")
                 }
             }
-        } else if !(if batch is .Some(b) { b.only } else { false }) { x.place.keep()? }
+        }
         told
     }
-    if batch is .Some(b) { b.forget() }
     let told = r?
     if x.m.warnings && !x.c.trailing.is_empty() { std.sys.Stdio.eprintln("Trailing option(s) found in the command: may be ignored.") }
     told.more = "${told.more}${pulse.closing}"
     told.show(x.m, (std.perf.now_ns() - x.begun).to_f64() / 1e9)
-    what
+    let kind = if batch is .Some(b) { if b.only { "batch" } else { "playlist" } } else { "file" }
+    (move what, kind)
 }
 
 /// Output options that belong to one muxer alone. ffmpeg accepts them on
@@ -333,7 +352,7 @@ priv fn check_early(mut c: Command, format: str) fails { Hand } {
         }
         // The screen has options of its own.
         let grabbed = format == "image2" && c.inputs.len() == 1 && p.asks("f") == "x11grab"
-        for g in p.given { if !before.contains(g.name) && !(sequence && (g.name == "framerate" || g.name == "r" || g.name == "start_number")) && !(grabbed && shot.contains(g.name)) { fail hand("the option ${g.written} for the input is not used here") } }
+        for g in p.given { if !before.contains(g.name) && !(sequence && (g.name == "framerate" || g.name == "r" || g.name == "start_number" || g.name == "pattern_type")) && !(grabbed && shot.contains(g.name)) { fail hand("the option ${g.written} for the input is not used here") } }
     }
     for g in out.given { if g.name == "ac" && g.value != "1" && g.value != "2" { fail hand("the output has ${g.value} channels") } }
 }

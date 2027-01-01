@@ -1,0 +1,56 @@
+/// The input inspection used by yt-dlp when ffprobe is unavailable.
+namespace dropin
+
+/// Only a bare local input is a query. Do not consume stdin, URLs, output
+/// options or undecodable path bytes before giving them to ffmpeg.
+fn inspection(args: Vec<std.bytes.Bytes>) -> Option<(str, bool)> {
+    let hidden = args.len() == 3 && std.bytes.eq(args[0].view_of(), b"-hide_banner")
+    if args.len() != (if hidden { 3 } else { 2 }) { return .None }
+    if !std.bytes.eq(args[args.len() - 2].view_of(), b"-i") { return .None }
+    let name = args[args.len() - 1].to_str() catch { _ => return .None }
+    let path = file_name(name) catch { _ => return .None }
+    if !is_plain(path) || is_stdin(path) { return .None }
+    .Some((move name, !hidden))
+}
+
+/// Build the entire report in a worker. If any stream is unsupported the
+/// original command can still be handed over without a partial report.
+fn inspect_input(s: Setting, args: Vec<std.bytes.Bytes>, part: Option<Vec<str>>, name: str, show: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, dropin.system.Kernel } {
+    if part is .Some(words) { return write_inspection(s, name, show, dropin.system.Note.of(words[1])) }
+    let note = dropin.system.Note.new()
+    let .Some(end) = dropin.system.split("inspect", note) else { return write_inspection(s, name, show, note) }
+    let why = note.read()
+    if end is .Stopped { number } { return (128 + number).to_u8() }
+    // A successful inspection still has no output file, so ffmpeg exits 1.
+    if end == .Status(0) || why == POURED { return 1 }
+    hand_over(s, args, if end == .Status(NOT_OURS) { why } else { "the input reader ended unexpectedly" })
+}
+
+priv fn write_inspection(s: Setting, name: str, show: bool, note: dropin.system.Note) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dropin.system.Kernel } {
+    let text = probe.input_report(name, !older_avformat()) catch { probe.Hand { why } => {
+        note.write(why)
+        dropin.system.leave(NOT_OURS)
+        return 1
+    } }
+    note.write(POURED)
+    if show { std.sys.Stdio.write_err_bytes(banner()) ?? () }
+    std.sys.Stdio.write_err_bytes(text) ?? ()
+    std.sys.Stdio.eprintln("At least one output file must be specified")
+    if s.say { std.sys.Stdio.eprintln("smear: done by smear: input report") }
+    dropin.system.leave(0)
+    0
+}
+
+test "input inspection is a local query only when there is no output" {
+    for words in ["-i song.webm", "-hide_banner -i file:song.m4a"] {
+        let a = [std.bytes.Bytes.from_vec(std.bytes.of_str(x)) for x in words.split(" ")]
+        let .Some((name, show)) = inspection(a) else { assert false; return }
+        assert words.ends_with(name)
+        assert show == words.starts_with("-i")
+    }
+    for words in ["-i", "-i -", "-i pipe:0", "-i file:-", "-i file://host/a", "-i https://host/a",
+                  "-i a -i b", "-i a b", "-t 1 -i a", "-i a -f null -", "-version"] {
+        let a = [std.bytes.Bytes.from_vec(std.bytes.of_str(x)) for x in words.split(" ")]
+        assert inspection(a) is .None
+    }
+}

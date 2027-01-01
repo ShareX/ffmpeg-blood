@@ -1,8 +1,9 @@
-/// Numbered PNG or JPEG files to an H.264 track. Read a bounded batch in parallel while the encoder works on previous batches.
+/// Numbered or globbed PNG or JPEG files to an H.264 track. Read a bounded batch in parallel while the encoder works on previous batches.
 namespace dropin
 
 fn sequence_kind(c: Command, format: str) -> str {
-    if format != "mp4" || (c.inputs.len() != 1 && !sequence_with_sound(c)) || numbered(c.inputs[0].name, 0) is .None { return "" }
+    if format != "mp4" || (c.inputs.len() != 1 && !sequence_with_sound(c)) { return "" }
+    if c.inputs[0].asks("pattern_type") != "glob" && numbered(c.inputs[0].name, 0) is .None { return "" }
     match ending_of(c.inputs[0].name) { "png" => "PNG", "jpg" | "jpeg" => "JPEG", _ => "" }
 }
 
@@ -20,6 +21,27 @@ priv fn sequence_rate(mut c: Command) -> Rate fails { Hand } {
     }
     let divisor = mp4.gcd(a, b)
     Rate { n: a / divisor, per: b / divisor }
+}
+
+/// Glob in a single local folder. Sort names as strings, even when they
+/// contain numbers. Leave brace expansion and wildcard directories to ffmpeg.
+priv fn glob_files(pattern: str, out: str) -> Vec<str> needs { std.sys.Fs, dropin.system.Kernel } fails { Hand } {
+    let (folder, leaf) = split_path(pattern)
+    // Without * or ?, format detection can select the still-image reader.
+    if std.os.target() is .Windows || (!leaf.contains("*") && !leaf.contains("?")) ||
+       !is_plain(pattern) || pattern.contains("\\") || pattern.contains("{") ||
+       folder.contains("*") || folder.contains("?") || folder.contains("[") { fail hand("not a local picture glob") }
+    let all = std.sys.Fs.list(if folder == "" { "." } else { folder.clone() }) catch { _ => fail hand("the sequence folder cannot be read") }
+    let paths: Vec<str> = []
+    for entry in all {
+        if !dropin.system.matches_leaf(leaf, entry.name) { continue }
+        let path = "$folder${entry.name}"
+        check_apart(path, out)?
+        paths.push(move path)
+    }
+    if paths.is_empty() { fail hand("the picture glob has no matches") }
+    paths.sort()
+    paths
 }
 
 /// ffmpeg's image2 looks for the first file among five numbers from the requested start.
@@ -110,7 +132,10 @@ priv fn pack_sequence(p: Plan, roll: Roll, path: str, place: str, sound: Option<
     }
 }
 
-pub fn sequence_job(mut c: Command, s: Setting, place: str, mut pulse: Pulse, kind: str) -> Told needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Hand } {
+pub fn sequence_job(mut c: Command, s: Setting, place: str, mut pulse: Pulse, kind: str) -> Told needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, dropin.system.Kernel } fails { Hand } {
+    let pattern = c.inputs[0].take("pattern_type", "") ?? "sequence"
+    if pattern != "sequence" && pattern != "glob" { fail hand("-pattern_type $pattern") }
+    if pattern == "glob" && (c.inputs[0].has("start_number") || c.inputs[0].filed) { fail hand("a glob with a start number or a file: prefix") }
     let rate = sequence_rate(mut c)?
     let start = whole_of(c.inputs[0].take("start_number", "") ?? "0", "the first number")?
     let encoder = c.outputs[0].take_for("c", "v")
@@ -131,7 +156,9 @@ pub fn sequence_job(mut c: Command, s: Setting, place: str, mut pulse: Pulse, ki
             if !has_encoder(o, "libx264") { fail hand("the installed ffmpeg has no libx264") }
         } else if encoder is .None { fail hand("the default MP4 encoder is unknown") }
     }
-    let files = sequence_files(c.inputs[0].name, start, c.outputs[0].name)?
+    let files = if pattern == "glob" { glob_files(c.inputs[0].name, c.outputs[0].name)? } else {
+        sequence_files(c.inputs[0].name, start, c.outputs[0].name)?
+    }
     let jpg = kind == "JPEG"
     let header = first_bytes(files[0], if jpg { 65536 } else { 26 })?
     let frame = SequenceFrame.read(header.view_of(), jpg)?

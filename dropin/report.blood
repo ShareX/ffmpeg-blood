@@ -53,6 +53,8 @@ pub struct Told {
     pub frames: Option<u64> = .None
     /// The output went to standard output already.
     pub flowed: bool = false
+    /// For WAV on standard output, replace the staged header and send just the samples.
+    pub wave: Option<WavePipe> = .None
     /// How many pictures stand there twice, to fill the time.
     pub twice: u64 = 0
     /// The size of all new files, unless there is no such number, as with pictures in files of their own.

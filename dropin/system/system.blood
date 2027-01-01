@@ -11,6 +11,7 @@ pub shareable extern service Kernel {
     @target(os = "macos") fn listxattr(path: std.ffi.CStr, @ptr mut out: [u8], size: u64, options: i32) -> i64 fails { std.os.Errno } = "listxattr"
     @target(os = "linux") fn llistxattr(path: std.ffi.CStr, @ptr mut out: [u8], size: u64) -> i64 fails { std.os.Errno } = "llistxattr"
     @target(os = "linux") fn statx(folder: i32, path: std.ffi.CStr, flags: i32, want: u32, @ptr mut out: [u8]) -> i32 fails { std.os.Errno } = "statx"
+    fn fnmatch(pattern: std.ffi.CStr, name: std.ffi.CStr, flags: i32) -> i32 = "fnmatch"
     fn read(fd: i32, mut to: [u8]) -> i64 fails { std.os.Errno } = "read"
     fn write(fd: i32, from: [u8]) -> i64 fails { std.os.Errno } = "write"
     fn pread(fd: i32, mut to: [u8], at: i64) -> i64 fails { std.os.Errno } = "pread"
@@ -26,6 +27,7 @@ pub shareable extern service Kernel {
     fn child_handler() -> std.ffi.CFn<i32>;
     fn catch_child(number: i32, action: std.ffi.CFn<i32>) -> u64 = "signal"
     fn signal(number: i32, action: u64) -> u64 = "signal"
+    @target(os = "macos") fn watch_parent(fd: i32) = "smear_watch_parent"
     @target(os = "linux") fn prctl(what: i32, ...value: u64) -> i32 = "prctl"
     fn exit_now(status: i32) = "_exit"
     fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"
@@ -170,6 +172,22 @@ priv fn unix_is_mine(path: str, folder: str) -> bool needs { Kernel } {
     std.bytes.load_u32_le(d, 20) == Kernel.geteuid() && std.bytes.load_u32_le(d, 24) == Kernel.getegid()
 }
 
+/// Match one directory entry as in POSIX glob. The leading dot must be explicit.
+pub fn matches_leaf(pattern: str, name: str) -> bool needs { Kernel } {
+    if std.os.target() is .Windows { false } else { unix_matches_leaf(pattern, name) }
+}
+
+priv fn unix_matches_leaf(pattern: str, name: str) -> bool needs { Kernel } {
+    if name.starts_with(".") && !pattern.starts_with(".") { return false }
+    provide { std.mem.Arena } {
+        try {
+            let p = std.ffi.CStr.from_str(pattern)?
+            let n = std.ffi.CStr.from_str(name)?
+            Kernel.fnmatch(p, n, 0) == 0
+        } catch { std.Malformed { .. } => false }
+    }
+}
+
 /// Gives a new file the rights that files usually get: those of the mask of this process.
 pub fn usual_rights(path: str) -> bool needs { Kernel } {
     // On Windows a new file has the rights that its folder hands down.
@@ -266,6 +284,12 @@ pub fn split(text: str, note: Note) -> Option<End> needs { Kernel } {
 }
 
 priv fn unix_split() -> Option<End> needs { Kernel } {
+    // macOS has no PR_SET_PDEATHSIG. Create this pipe after the cleanup
+    // process has split off, so the parent alone can keep it open.
+    let life = [0i32; 2]
+    if std.os.target() is .MacOs {
+        let _ = Kernel.pipe(mut life) catch { std.os.Errno { .. } => return .Some(.Broken) }
+    }
     // SIGCHLD, SIG_BLOCK, SIG_SETMASK from sys/signal.h. The set fits in the low 32 bits on both targets.
     let (chld, block, restore): (i32, i32, i32) = if std.os.target() is .MacOs { (20, 1, 3) } else { (17, 0, 2) }
     let watched: [u64; 16] = [0; 16]
@@ -275,6 +299,12 @@ priv fn unix_split() -> Option<End> needs { Kernel } {
     let _ = Kernel.mask_signals(block, watched, mut before)
     let ignored = if std.os.target() is .MacOs { Kernel.catch_child(chld, Kernel.child_handler()) } else { Kernel.signal(chld, 0) }
     let pid = Kernel.fork() catch { std.os.Errno { .. } => -1 }
+    if std.os.target() is .MacOs {
+        if pid == 0 {
+            let _ = Kernel.close(life[1]) ?? 0
+            Kernel.watch_parent(life[0])
+        } else { let _ = Kernel.close(life[0]) ?? 0 }
+    }
     if pid == 0 {
         let _ = Kernel.signal(chld, ignored)
         let _ = Kernel.mask_signals(restore, before, mut unused)
@@ -300,6 +330,7 @@ priv fn unix_split() -> Option<End> needs { Kernel } {
             let _ = Kernel.kill(pid, stopped) ?? 0
         }
     }
+    if std.os.target() is .MacOs { let _ = Kernel.close(life[1]) ?? 0 }
     let _ = Kernel.signal(chld, ignored)
     let _ = Kernel.mask_signals(restore, before, mut unused)
     .Some(end)

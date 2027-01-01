@@ -647,19 +647,19 @@ priv fn chapters_of_nero(d: [u8], long: i64) -> Vec<Chapter> fails { Hand } {
 }
 
 /// Reads the headers. `packets` says that the list of packets is wanted too.
-pub fn report_of_movie(name: str, fd: std.os.Fd, packets: bool, modern: bool = false) -> Report needs { std.sys.Fs } fails { Hand } {
+pub fn report_of_movie(name: str, fd: std.os.Fd, packets: bool, modern: bool = false, modern_input: bool = false) -> Report needs { std.sys.Fs } fails { Hand } {
     let front = read_some(fd, 0, 256)?
     let m = mp4.Movie.read(fd) catch {
         mp4.Bad { why } => fail hand(why)
         std.sys.IoError { .. } => fail hand("the input cannot be read")
     }
-    try { read_movie(name, fd, m, front.view_of(), packets, modern)? } catch {
+    try { read_movie(name, fd, m, front.view_of(), packets, modern, modern_input)? } catch {
         mp4.Bad { why } => fail hand(why)
         _ => ?
     }
 }
 
-priv fn read_movie(name: str, fd: std.os.Fd, m: mp4.Movie, front: [u8], packets: bool, modern: bool) -> Report needs { std.sys.Fs } fails { mp4.Bad, Hand } {
+priv fn read_movie(name: str, fd: std.os.Fd, m: mp4.Movie, front: [u8], packets: bool, modern: bool, modern_input: bool) -> Report needs { std.sys.Fs } fails { mp4.Bad, Hand } {
     let d = m.head.view_of()
     if m.has_moofs || m.fragmented { fail hand("the input is written in fragments") }
     if m.incomplete || m.has_items { fail hand("the input is cut off or holds more than a film") }
@@ -744,7 +744,9 @@ priv fn read_movie(name: str, fd: std.os.Fd, m: mp4.Movie, front: [u8], packets:
             let end = std.bytes.find_byte(title, 0, title.len(), 0)
             if end > 0 { s.tags.push(("handler_name", clean(title[..end])?)) }
         }
-        if (!modern || brand == "qt  ") && (s.kind == .Video || s.kind == .Audio) {
+        // Bare -i uses the new tag list without requesting ffprobe's
+        // exact AAC initial_padding field, which needs stricter edit checks.
+        if ((!modern && !modern_input) || brand == "qt  ") && (s.kind == .Video || s.kind == .Audio) {
             s.tags.push(("vendor_id", short_name(d[e.at + 12..e.at + 16])))
         }
         if modern && s.codec == "aac" {

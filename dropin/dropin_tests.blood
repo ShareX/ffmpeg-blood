@@ -11,6 +11,17 @@ priv fn refusal(s: str) -> str {
     }
 }
 
+test "picture globs are explicit input options" {
+    let c = Command.read(line("-framerate 24 -pattern_type glob -i frames/*.png -c:v libx264 -pix_fmt yuv420p movie.mp4"))?
+    assert sequence_kind(c, "mp4") == "PNG"
+    assert sequence_kind(c, "mov") == ""
+    assert c.inputs[0].take("pattern_type", "") == .Some("glob")
+    assert sequence_kind(Command.read(line("-i frames/*.png movie.mp4"))?, "mp4") == ""
+    assert sequence_kind(Command.read(line("-pattern_type glob -i ?.jpeg movie.mp4"))?, "mp4") == "JPEG"
+    assert sequence_kind(Command.read(line("-pattern_type glob -i *.png -i voice.wav movie.mp4"))?, "mp4") == "PNG"
+    assert refusal("-pattern_type glob -pattern_type sequence -i *.png x.mp4") != ""
+}
+
 test "a command line is split into inputs and outputs with their options" {
     let c = Command.read(line("-y -ss 1 -i a.mp4 -t 2 -i b.mp4 -c:v copy -an -map 0:v -map 1:a out.mp4"))?
     assert c.inputs.len() == 2

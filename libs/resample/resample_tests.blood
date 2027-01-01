@@ -30,7 +30,7 @@ fn noisy(f: Format, frames: u64, seed: u64) -> Vec<u8> {
 }
 
 /// Converts raw samples by way of files, as the program does.
-fn converted(from: Format, to: Format, data: Vec<u8>, dither: bool, threads: u64) -> Vec<u8> needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, Bad } {
+fn converted(from: Format, to: Format, data: Vec<u8>, dither: bool, threads: u64, mirror_start: bool = false, limit: u64 = std.u64.MAX) -> Vec<u8> needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, Bad } {
     let dir = std.r#test.TempDir.new()?
     let (a, b) = ("${dir.path()}/a", "${dir.path()}/b")
     let frames = data.len() / from.frame()
@@ -45,8 +45,9 @@ fn converted(from: Format, to: Format, data: Vec<u8>, dither: bool, threads: u64
         }
         let r: Result<u64, Bad> = try {
             let p = Plan.new(from, to, dither)?
+            p.mirror_start = mirror_start
             let workers = make_workers(p, threads)
-            .Ok(convert_file(p, input, Wav { f: from, data_at: 0, frames }, output, 0, mut workers)?)
+            .Ok(convert_file(p, input, Wav { f: from, data_at: 0, frames }, output, 0, mut workers, limit)?)
         } catch { Bad { why } => .Err(Bad { why }) }
         std.sys.Fs.close(move input) ?? ()
         std.sys.Fs.close(move output) ?? ()
@@ -83,6 +84,22 @@ const PAIRS: [(u64, u64); 18] = [
     // More places between two samples than there are rows.
     (44101, 48000), (48000, 47999), (191999, 8000), (8001, 192000), (44100, 16001),
 ]
+
+test "a reflected start and an output limit preserve both ends of a cut" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let a = format(.F32, 1, 48000)
+        let b = format(.S16, 1, 16000)
+        let data: Vec<u8> = []
+        for _ in 0..3000u64 { push_sample(.F32, 0.5, mut data) }
+        let short = converted(a, b, data, false, 2, true, 200)?
+        assert short.len() == 400
+        for i in 0..200u64 { assert (Real.sample<f64>(.S16, short, i * 2) - 0.5).abs() < 0.0001 }
+        let noise = noisy(a, 3000, 12)
+        let whole = converted(a, b, noise, false, 1, true)?
+        let part = converted(a, b, noise, false, 2, true, 200)?
+        assert std.bytes.eq(part, whole[..400])
+    }
+}
 
 test "a sine stays the same sine at the same time, in 16 bit" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
@@ -335,6 +352,20 @@ test "wav: what is written can be read" {
             }
         }
     }
+}
+
+test "wav: a pipe has no final size or fact count and ends the header with data" {
+    for kind in [Kind.S16, Kind.S24, Kind.F32] {
+        let note = b"LIST\x04\x00\x00\x00INFO"
+        let head = pipe_header(format(kind, 1, 48000), note)
+        let n = head.len()
+        assert std.bytes.eq(head[..16], b"RIFF\xff\xff\xff\xffWAVEfmt ")
+        let after = 20 + std.bytes.load_u32_le(head, 16).to_u64()
+        assert std.bytes.eq(head[after..n - 8], note)
+        assert std.bytes.eq(head[n - 8..], b"data\xff\xff\xff\xff")
+    }
+    assert pipe_header(format(.S16, 1, 16000), []).len() == 44
+    assert pipe_header(format(.S16, 1, 96000), []).len() == 68
 }
 
 test "wav: more than 4 GB" {

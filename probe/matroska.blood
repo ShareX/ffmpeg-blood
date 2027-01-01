@@ -561,7 +561,7 @@ priv fn list_packets(fd: std.os.Fd, tick: u64, mut tracks: Vec<Entry>) -> Vec<Pa
     [p.1.clone() for p in all]
 }
 
-pub fn report_of_matroska(name: str, fd: std.os.Fd, wants: Wants, count: bool) -> Report needs { std.sys.Fs } fails { Hand } {
+pub fn report_of_matroska(name: str, fd: std.os.Fd, wants: Wants, count: bool, after_padding: bool = false) -> Report needs { std.sys.Fs } fails { Hand } {
     let size = std.sys.Fs.size(fd) catch { _ => fail hand("the input cannot be read") }
     let head = element(fd, 0, size)?
     let b0 = content(fd, head)?
@@ -678,7 +678,9 @@ pub fn report_of_matroska(name: str, fd: std.os.Fd, wants: Wants, count: bool) -
         // What the decoder of sound only needs to begin comes in front of zero.
         let y = x - ((t.delay + tick / 2) / tick).to_i64()
         t.s.start = .Some(y)
-        let us = y * tick.to_i64() / 1000
+        // Recent ffmpeg input reports start after the decoder's pre-skip.
+        // Keep the packet timestamp for ffprobe and for the older layout.
+        let us = (if after_padding && t.kind == 2 { x } else { y }) * tick.to_i64() / 1000
         if t.kind != 17 { start = .Some(std.num.min(start ?? us, us)) }
     }
     let .Some(zero) = start else { fail hand("the input has neither pictures nor sound") }

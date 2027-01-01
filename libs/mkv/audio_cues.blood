@@ -1,0 +1,51 @@
+/// Audio-only seeking in files indexed at cluster boundaries (RFC 9559, Cues).
+namespace mkv
+
+/// The packet number at each cue. Unlike the hints used for parallel reads,
+/// these determine which sound is decoded. Check each against the actual
+/// cluster, track and timestamp. Leave other kinds of index to the caller.
+pub fn Track.cluster_cues(t: Track, fd: std.os.Fd) -> Vec<u64> needs { std.sys.Fs } fails { mp4.Bad, std.sys.IoError } {
+    let bad = mp4.Bad { why: "no usable audio cluster index" }
+    let f = File { size: std.sys.Fs.size(fd)?, head: std.bytes.Bytes.new() }
+    let w = Window.new(f.size)
+    w.portion = 4096
+    let (start, end) = open_segment(mut f, mut w, fd)?
+    let .Some(e) = cue_table(mut w, fd, start, end)? else { fail bad }
+    let data = std.bytes.Bytes.new()
+    if std.sys.Fs.read_at(fd, e.at, e.size, mut data)? != e.size { fail bad }
+    let d = data.view_of()
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    let x: u64 = 0
+    while next(d, mut x, d.len())? is .Some(point) {
+        if point.id == CRC { continue }
+        if point.id != 0xBB { fail bad }
+        let y = point.at
+        let .Some(time) = next(d, mut y, point.end())? else { fail bad }
+        let .Some(track) = next(d, mut y, point.end())? else { fail bad }
+        if time.id != 0xB3 || track.id != 0xB7 || y != point.end() { fail bad }
+        let z = track.at
+        let .Some(number) = next(d, mut z, track.end())? else { fail bad }
+        let .Some(where) = next(d, mut z, track.end())? else { fail bad }
+        if number.id != 0xF7 || uint(d, number)? != t.number || where.id != 0xF1 { fail bad }
+        let pos = uint(d, where)?
+        if pos >= end - start { fail bad }
+        let at = start + pos
+        let .Some(cluster) = w.element(fd, at)? else { fail bad }
+        if cluster.id != CLUSTER || !cluster.fits(end) { fail bad }
+        while i < t.packets.len() && t.packets[i].place() < at { i += 1 }
+        if i >= t.packets.len() || (!out.is_empty() && i <= out[out.len() - 1]) { fail bad }
+        let p = t.packets[i]
+        if p.place() < cluster.at || p.place() >= cluster.end() || p.begin() < 0 || uint(d, time)? != p.begin().to_u64() { fail bad }
+        if next(d, mut z, track.end())? is .Some(rel) {
+            if rel.id != 0xF0 || z != track.end() { fail bad }
+            let offset = uint(d, rel)?
+            if offset >= cluster.size || t.number >= 127 { fail bad }
+            let .Some(block) = w.element(fd, cluster.at + offset)? else { fail bad }
+            if block.id != 0xA3 || !block.fits(cluster.end()) || block.at + 4 != p.place() { fail bad }
+        }
+        out.push(i)
+    }
+    if out.is_empty() || out[0] != 0 { fail bad }
+    out
+}

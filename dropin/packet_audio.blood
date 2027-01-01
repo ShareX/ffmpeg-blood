@@ -5,6 +5,8 @@ namespace dropin
 struct PacketAudio {
     samples: u64
     first: u64 = 0
+    /// For a seek in fixed-duration Opus, the packet size and pre-skip in samples.
+    opus_clock: Option<(u64, u64)> = .None
     start: u64 = 0
     song: Option<aac.Song> = .None
     page: Option<Page> = .None
@@ -15,7 +17,7 @@ fn packet_sound(mut c: Command, kind: Container, place: str, info: bool, part: S
         if c.inputs[0].has(name) || c.outputs[0].has(name) { fail hand("only whole sound tracks are extracted here") }
     }
     let window = part.seek is .Some(_) || part.skip is .Some(_) || part.long is .Some(_)
-    if window && (kind == .Transport || older_avformat()) { fail hand("the packet clock for this sound cut") }
+    if window && kind == .Transport { fail hand("the packet clock for this sound cut") }
     let path = c.inputs[0].name.clone()
     let (fd, input) = open_plain(path)?
     defer std.sys.Fs.close_quiet(move fd)
@@ -64,6 +66,26 @@ fn check_matroska_element(fd: std.os.Fd, at: u64, e: mkv.Element, size: u64) nee
     if e.size < 6 || head.byte(1) != 0x84 || e.size > 16 * 1024 * 1024 { fail odd }
     let body = piece(fd, start + 6, e.size - 6)?
     if body.len() != e.size - 6 || std.hash.crc32(body.view_of()) != std.bytes.load_u32_le(head.view_of(), 2) { fail odd }
+}
+
+/// In a single-track WebM, demuxing starts at the last cue at or before
+/// the seek. Beyond the final cue the reader can index individual packets.
+/// Opus applies pre-skip again at the first packet actually decoded.
+priv fn opus_seek(fd: std.os.Fd, t: mkv.Track, target: i64, delay: i64) -> u64 needs { std.sys.Fs } fails { Hand, mp4.Bad, std.sys.IoError } {
+    let cues = t.cluster_cues(fd)?
+    if target < 0 { return 0 }
+    let c: u64 = 0
+    while c + 1 < cues.len() && t.packets[cues[c + 1]].begin() <= target { c += 1 }
+    let i = cues[c]
+    if cues.len() > 1 {
+        let time = t.packets[i].begin()
+        while i < t.packets.len() && t.packets[i].begin() - delay < time { i += 1 }
+    }
+    if c + 1 == cues.len() {
+        while i + 1 < t.packets.len() && t.packets[i + 1].begin() - delay <= target { i += 1 }
+    }
+    if i >= t.packets.len() { fail hand("no sound after the seek") }
+    i
 }
 
 priv fn matroska_sound(path: str, fd: std.os.Fd, info: bool, part: Span, window: bool, mut out: Part) -> Source needs { std.sys.Env, std.sys.Fs } fails { Hand, mp4.Bad, std.sys.IoError, opus.Bad, aac.Refused } {
@@ -120,15 +142,18 @@ priv fn matroska_sound(path: str, fd: std.os.Fd, info: bool, part: Span, window:
     let first = t.packets[0].begin()
     if window {
         if f.tracks.len() > (if video { 2 } else { 1 }) || rate != 48000 || t.rate != 48000.0 { fail odd }
+        let clock = installed_timing()
+        if clock == .Legacy && part.seek is .None { fail hand("the packet clock for this sound cut") }
         let origin = first
         for v in f.tracks { origin = std.num.min(origin, v.packets[0].begin()) }
         packets.start = (first - origin).to_u64() * 1000
         if part.seek is .Some(us) {
-            // Audio-only seeks can start at a cluster cue or a nearby
-            // packet. Reapplying pre-skip at the wrong packet shifts the cut.
-            if !video { fail hand("input seeking in audio-only Matroska") }
             if us % 1000 != 0 || us > 86_400_000_000 { fail odd }
-            let target = origin + (us / 1000).to_i64()
+            // Input -ss is relative to the demuxer's start time. Earlier
+            // demuxers included the negative priming offset in that origin.
+            let lead = mp4.scale(start_delay(t, clock), 1000, 1_000_000_000)?.to_i64()
+            let target = origin + (us / 1000).to_i64() - lead
+            if lead > 0 && video && (coding != .Aac || first != origin || target < origin) { fail odd }
             let delay = mp4.scale(t.delay, 1000, 1_000_000_000)?.to_i64()
             for v in f.tracks {
                 if v.kind != 1 { continue }
@@ -137,7 +162,15 @@ priv fn matroska_sound(path: str, fd: std.os.Fd, info: bool, part: Span, window:
                     if v.packets[i].key && v.packets[i].begin() <= target { fail odd }
                 }
             }
-            while packets.first < t.packets.len() && t.packets[packets.first].begin() - delay < origin { packets.first += 1 }
+            if !video {
+                if coding != .Opus || first != 0 || f.begin != .Some(0) || skip != 312 { fail odd }
+                packets.first = opus_seek(fd, t, target, delay)?
+                let samples = t.packets[packets.first].samples.to_u64()
+                if samples != 960 { fail odd }
+                packets.opus_clock = .Some((samples, skip))
+            } else {
+                while packets.first < t.packets.len() && t.packets[packets.first].begin() - delay < origin { packets.first += 1 }
+            }
             if packets.first >= t.packets.len() { fail odd }
             let start = t.packets[packets.first].begin() - origin
             if coding == .Aac {
@@ -145,7 +178,7 @@ priv fn matroska_sound(path: str, fd: std.os.Fd, info: bool, part: Span, window:
                 skip = 0
                 start -= delay
             }
-            packets.start = start.to_u64() * 1000
+            packets.start = (start + lead).to_u64() * 1000
         }
     }
     let previous = -1i64
@@ -176,6 +209,7 @@ priv fn matroska_sound(path: str, fd: std.os.Fd, info: bool, part: Span, window:
             for i in 0..layout.count { if layout.len[i] <= 1 { fail odd } }
             last = layout.count * layout.head.size
             if last != k.samples.to_u64() { fail odd }
+            if packets.opus_clock is .Some((step, _)) && last != step { fail odd }
         }
         if t.step != 0 && mp4.scale(t.step, rate, 1_000_000_000)? != last { fail odd }
         packets.samples += last

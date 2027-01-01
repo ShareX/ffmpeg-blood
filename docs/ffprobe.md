@@ -4,6 +4,13 @@ The [Homebrew and archive installs](../README.md#install) include
 `smear-probe`. It is the smear executable running under a different name.
 For a local source build, run `ln -s smear build/smear-probe` once.
 
+For a human-readable summary, run `smear -hide_banner -i film.mp4`.
+A bare `-i` on a supported local file lists its streams on standard error
+and exits with status 1, just like FFmpeg when no output is specified.
+This also works for `file:` paths used by yt-dlp when ffprobe is absent.
+For scripts that need structured output and a success status, use
+`smear-probe`.
+
 ```sh
 smear-probe -v error -show_streams -of json film.mp4
 smear-probe -v error -show_entries format=duration -of csv=p=0 film.mp4

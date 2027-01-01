@@ -172,6 +172,22 @@ def check(tool, root):
                 ff('-i', src, '-map', '0', '-map', '0:a', '-c', 'copy', bad)
                 run(bad, *speech, native=False)
 
+    # Speech cuts with -ss before -i. Check both legacy and modern origins.
+    screen = root / 'screen.mkv'
+    ff('-f', 'lavfi', '-i', 'testsrc2=s=160x96:r=30:d=3', '-f', 'lavfi', '-i',
+       'sine=440:r=48000:d=3', '-c:v', 'libx264', '-c:a', 'aac', screen)
+    assert run(screen, '-t', '1', *speech, before=('-ss', '1')) == 16000
+    talk = root / 'talk.webm'
+    ff('-f', 'lavfi', '-i', 'sine=440:r=48000:d=3', '-c:a', 'libopus', talk)
+    assert run(talk, '-t', '1', *speech, before=('-ss', '1')) == 16000
+    # Changing CueTime without moving the corresponding block must hand off.
+    damaged = root / 'wrong-index.webm'
+    data = bytearray(talk.read_bytes())
+    point = data.index(b'\xb3\x81\x00', data.rindex(b'\x1c\x53\xbb\x6b'))
+    data[point + 2] = 1
+    damaged.write_bytes(data)
+    run(damaged, '-t', '1', *speech, before=('-ss', '1'), native=False)
+
     if version.startswith('9.'):
         for name in ('aac-video.mkv', 'libopus-video.webm'):
             src = root / name
@@ -191,10 +207,19 @@ def check(tool, root):
         copied = root / 'chirp.webm'
         ff('-i', chirp, '-vn', '-c', 'copy', copied)
         for at in ('0', '1', '1.234', '3.337'):
-            run(copied, *speech, before=('-ss', at), native=False)
+            run(copied, *speech, before=('-ss', at))
             run(copied, '-ss', at, *speech)
         run(chirp, *speech, before=('-ss', '8'), native=False)
-        run(root / 'libopus-mono.webm', *speech, before=('-ss', '1'), native=False)
+        # In an audio-only file the last indexed cluster is sought packet
+        # by packet. A previous cluster can start decoding well before -ss.
+        run(root / 'libopus-mono.webm', *speech, before=('-ss', '1'))
+        for at in ('1', '5.013', '6.789'):
+            assert run(copied, '-t', '1', *speech, before=('-ss', at)) == 16000
+        dense = root / 'dense.webm'
+        ff('-i', copied, '-c', 'copy', '-cluster_time_limit', '700', dense)
+        assert run(dense, '-t', '1', *speech, before=('-ss', '3.337')) == 16000
+        assert run(dense, '-t', '1', *speech, before=('-ss', '0')) == 15880
+        assert run(copied, '-t', '0.033', *speech, before=('-ss', '0.14')) == 528
         late = root / 'late.mkv'
         ff('-f', 'lavfi', '-i', 'testsrc2=s=160x96:r=25:d=3', '-itsoffset', '0.45',
            '-f', 'lavfi', '-i', 'sine=r=48000:d=2', '-c:v', 'libx264', '-c:a', 'aac', late)

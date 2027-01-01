@@ -24,6 +24,8 @@ pub struct Plan {
     pre: Vec<f64>,
     post: Vec<f64>,
     dither: bool,
+    /// For a freshly started resampler the signal can extend by reflection.
+    pub mirror_start: bool = false,
     /// Output frames in a block.
     block: u64,
 }
@@ -97,6 +99,10 @@ priv fn make_block(p: Plan, k: u64, count: u64, b: [u8], base: u64, mut w: Worke
     }
 }
 
+priv fn mirror<T: std.Copy>(mut data: [T], gap: u64) {
+    for i in 0..gap { let v = data[gap + 1 + i]; data[gap - 1 - i] = v }
+}
+
 priv fn fill_block<T: Real + std.Copy, V: Wide<T> + std.Copy>(p: Plan, f: Filter<T>, first: u64, count: u64, b: [u8], base: u64, mut d: Desk<T>, mut made: [u8]) {
     let zero = Real.of<T>(0.0)
     let size = p.from.frame()
@@ -109,6 +115,9 @@ priv fn fill_block<T: Real + std.Copy, V: Wide<T> + std.Copy>(p: Plan, f: Filter
         for i in 0..gap { d.plane[i] = zero }
         for i in gap + n..len { d.plane[i] = zero }
         mix_in<T>(p.from, b[(from - base) * size..(to - base) * size], p.pre[c * p.from.channels..(c + 1) * p.from.channels], mut d.plane.items.slice_mut(gap, gap + n))
+        if p.mirror_start && gap > 0 && from == 0 && n > gap {
+            mirror<T>(mut d.plane.items.slice_mut(0, len), gap)
+        }
         run<T, V>(p.shape, f, first, mut d.plane.items.slice_mut(0, len), mut d.out[c].items.slice_mut(0, count), mut d.room, mut d.line)
         if p.post.is_empty() { put<T>(p.to, d.out[c].view_of()[0..count], c, first, p.dither, mut made) }
     }
@@ -162,10 +171,12 @@ priv fn file_block(p: Plan, input: std.os.Fd, w: Wav, output: std.os.Fd, out_at:
 }
 
 /// Converts the sound of `input` and writes it to `output` from byte `out_at` on. Returns the number of output frames.
-pub fn convert_file(p: Plan, input: std.os.Fd, w: Wav, output: std.os.Fd, out_at: u64, mut workers: Vec<Worker>) -> u64
+/// A limit cuts the output after filtering. The last filter can still use
+/// samples beyond that point instead of seeing a false end of input.
+pub fn convert_file(p: Plan, input: std.os.Fd, w: Wav, output: std.os.Fd, out_at: u64, mut workers: Vec<Worker>, limit: u64 = std.u64.MAX) -> u64
     needs { std.sys.Fs, std.tasks.Tasks } fails { Bad }
 {
-    let total = p.shape.count(w.frames)
+    let total = std.num.min(p.shape.count(w.frames), limit)
     let blocks = (total + p.block - 1) / p.block
     let next = std.sync.Atomic.new(0u64)
     std.tasks.par_for_chunks_mut(mut workers, 1) { _, me =>

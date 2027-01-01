@@ -409,8 +409,43 @@ pub fn Batch.add(mut b: Batch, leaf: str, name: str) needs { std.sys.Fs, dropin.
     b.list.push((leaf.clone(), move p))
 }
 
-/// Gives all files their names.
-pub fn Batch.keep(b: Batch) needs { std.sys.Fs, dropin.system.Kernel } fails { Hand } { for x in b.list { x.1.keep()? } }
+/// A batch can have many more names than fit in the worker's pipe. Keep its
+/// ordered pairs of leaves beside the staged files. NUL cannot occur in a name.
+fn Batch.record(b: Batch, out: Place) needs { std.sys.Fs } fails { Hand } {
+    let names = ""
+    let base = split_path(out.name).0
+    for (from, to) in b.list {
+        let (folder, leaf) = split_path(to.name)
+        if folder != base { fail hand("a batch spans several folders") }
+        if !names.is_empty() { names.push_byte(0) }
+        names.push(from)
+        names.push_byte(0)
+        names.push(leaf)
+    }
+    std.sys.Fs.write("${out.temp}.names", std.bytes.of_str(names).view_of().to_vec()) catch { _ => fail hand("the output names cannot be written") }
+}
+
+/// Publish the completed worker's files in order, with the HLS playlist last.
+/// Only leaves of the reserved batch and destination folders are accepted.
+fn Place.publish(p: Place, kind: str) needs { std.sys.Fs, dropin.system.Kernel } fails { Hand } {
+    if kind == "file" { return p.keep()? }
+    let bad = hand("the output names cannot be read")
+    if kind != "batch" && kind != "playlist" { fail bad }
+    let text = std.sys.Fs.read_text("${p.temp}.names") catch { _ => fail bad }
+    let folder = split_path(p.name).0
+    if !text.is_empty() {
+        let names = text.split("\x00")
+        if names.len() % 2 != 0 { fail bad }
+        for leaf in names {
+            if leaf == "" || leaf == "." || leaf == ".." || split_path(leaf).0 != "" { fail bad }
+        }
+        for i in 0..names.len() / 2 {
+            let file = Place { temp: "${p.temp}.d/${names[i * 2]}", name: "$folder${names[i * 2 + 1]}" }
+            file.keep()?
+        }
+    }
+    if kind == "playlist" { p.keep()? }
+}
 
 pub fn Batch.forget(b: Batch) needs { std.sys.Fs } { std.sys.Fs.remove_tree(b.folder) ?? () }
 

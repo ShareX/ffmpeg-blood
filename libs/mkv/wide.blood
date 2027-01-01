@@ -138,8 +138,8 @@ fn find_starts(mut w: Window, fd: std.os.Fd, segment: u64, at: u64, end: u64, le
     out
 }
 
-/// The places of clusters in the index of the file, or nothing.
-fn read_cues(mut w: Window, fd: std.os.Fd, segment: u64, end: u64) -> Vec<u64> needs { std.sys.Fs } fails { mp4.Bad, std.sys.IoError } {
+/// Locate a bounded cue table, either directly or through SeekHead.
+fn cue_table(mut w: Window, fd: std.os.Fd, segment: u64, end: u64) -> Option<Element> needs { std.sys.Fs } fails { mp4.Bad, std.sys.IoError } {
     // The list of the parts of the file comes first in the segment.
     let at = segment
     let place: Option<u64> = .None
@@ -168,9 +168,15 @@ fn read_cues(mut w: Window, fd: std.os.Fd, segment: u64, end: u64) -> Vec<u64> n
         if place is .Some(_) { break }
         at = e.end()
     }
-    let .Some(p) = place else { return [] }
-    let .Some(e) = w.element(fd, p)? else { return [] }
-    if e.id != CUES || !e.fits(end) || e.size > CUES_LIMIT { return [] }
+    let .Some(p) = place else { return .None }
+    let .Some(e) = w.element(fd, p)? else { return .None }
+    if e.id != CUES || !e.fits(end) || e.size > CUES_LIMIT { return .None }
+    .Some(e)
+}
+
+/// The places of clusters in the index of the file, or nothing.
+fn read_cues(mut w: Window, fd: std.os.Fd, segment: u64, end: u64) -> Vec<u64> needs { std.sys.Fs } fails { mp4.Bad, std.sys.IoError } {
+    let .Some(e) = cue_table(mut w, fd, segment, end)? else { return [] }
     let d = std.bytes.Bytes.new()
     if std.sys.Fs.read_at(fd, e.at, e.size, mut d)? != e.size { return [] }
     let out: Vec<u64> = []

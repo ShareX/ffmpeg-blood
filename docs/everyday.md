@@ -43,17 +43,23 @@ smear -i input.mp4 -i soundtrack.m4a -map 0:v -map 1:a -c copy paired.mp4
 Use [smear-probe](ffprobe.md) to identify the input streams. When copying,
 make sure the output container supports the codecs you select.
 
-## Encode numbered pictures
+## Encode picture sequences
 
 ```sh
 smear -framerate 25 -i 'frame%04d.png' -c:v libx264 -pix_fmt yuv420p -crf 23 -movflags +faststart movie.mp4
+smear -framerate 24 -pattern_type glob -i 'render/*.png' -c:v libx264 -pix_fmt yuv420p movie.mp4
 smear -r 25 -i 'photo%03d.jpg' -c:v libx264 -pix_fmt yuv420p timelapse.mp4
 smear -framerate 25 -i 'frame%04d.png' -i narration.wav -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 64k narrated.mp4
 ```
 
-Keep the numbering continuous and the dimensions and pixel format the same
-throughout the sequence. H.264 in this format drops the alpha channel of
-RGBA PNG files. Use `-start_number` before `-i` to choose the first picture.
+On macOS and Linux, quote a glob to read matching PNG or JPEG files in one
+folder. Use `*` or `?` in the filename. Names sort by byte value, so `10.png` precedes `2.png`. Hidden files
+need a leading dot in the pattern. Wildcard directories and brace expansion
+go to FFmpeg.
+
+Use continuous numbering for `%d` patterns. Keep the dimensions and pixel
+format the same throughout the sequence. H.264 in this format drops the
+alpha channel of RGBA PNG files. Use `-start_number` before `-i` to choose the first picture.
 An output `-r` that changes the frame rate goes to FFmpeg.
 
 The narration example uses mono PCM at 44.1 or 48 kHz. The two tracks keep

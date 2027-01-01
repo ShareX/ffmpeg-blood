@@ -112,7 +112,7 @@ priv fn answer(a: Ask, s: Setting, note: dropin.system.Note) -> i32 needs { std.
     if code == 32 { 141 } else if code != 0 { 1 } else { 0 }
 }
 
-priv fn look(a: Ask) -> Report needs { std.sys.Fs } fails { Hand } {
+priv fn look(a: Ask, modern_input: bool = false) -> Report needs { std.sys.Fs } fails { Hand } {
     let path = if a.input.starts_with("file:") { a.input[5..].clone() } else { a.input.clone() }
     let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { _ => fail hand("$path cannot be read") }
     if st.kind != .File { fail hand("$path is not a plain file") }
@@ -123,11 +123,11 @@ priv fn look(a: Ask) -> Report needs { std.sys.Fs } fails { Hand } {
     if d.len() < 16 { fail hand("$path is very short") }
     let name = a.named ?? a.input
     let r = if std.bytes.eq(d[4..8], b"ftyp") {
-        report_of_movie(name, fd, a.wants.packets(), a.wants.layout != .Six)?
+        report_of_movie(name, fd, a.wants.packets(), a.wants.layout != .Six, modern_input)?
     } else if a.wants.layout != .Six {
         fail hand("this ffprobe layout needs an ordinary MP4, MOV or M4A file")
     } else if std.bytes.load_u32_be(d, 0) == 0x1A45DFA3 {
-        report_of_matroska(name, fd, a.wants, a.count)?
+        report_of_matroska(name, fd, a.wants, a.count, modern_input)?
     } else if std.bytes.eq(d[..4], b"RIFF") && std.bytes.eq(d[8..12], b"WAVE") {
         report_of_wav(name, fd, st.len)?
     } else if std.bytes.eq(d[..4], b"fLaC") {
@@ -141,4 +141,12 @@ priv fn look(a: Ask) -> Report needs { std.sys.Fs } fails { Hand } {
     } else { fail hand("$path is of a kind that is not read here") }
     if !a.count && !a.wants.packets() { for x in mut r.streams { x.counted_packets = 0 } }
     r
+}
+
+/// The complete FFmpeg-style input description, without either program's
+/// banner. Share the probe readers and their checks for ambiguous streams.
+pub fn input_report(name: str, modern: bool) -> str needs { std.sys.Fs } fails { Hand } {
+    let r = look(Ask { input: name.clone() }, modern)?
+    if r.streams.is_empty() { fail hand("there are no streams to describe") }
+    r.speech(false, true)?
 }

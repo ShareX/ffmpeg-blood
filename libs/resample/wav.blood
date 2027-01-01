@@ -164,16 +164,7 @@ priv fn push_chunk(mut out: Vec<u8>, id: str, body: [u8]) {
     if body.len() % 2 == 1 { out.push(0) }
 }
 
-/// The bytes before the sound of a new file, and those after it. With `room` the header has the same length for every
-/// number of frames, so that it can be written again when that number is known (EBU Tech 3306).
-pub fn new_header(f: Format, frames: u64, room: bool) -> (Vec<u8>, Vec<u8>) {
-    wav_header(f, frames, room, false)
-}
-
-/// Request a channel mask even on mono and stereo files, as ffmpeg does above 48 kHz.
-pub fn wav_header(f: Format, frames: u64, room: bool, mask: bool) -> (Vec<u8>, Vec<u8>) {
-    let data = frames * f.frame()
-    let pad = data % 2
+priv fn format_chunk(f: Format, mask: bool) -> Vec<u8> {
     let float = f.kind == .F32
     let bits = f.kind.bytes() * 8
     let tag: u16 = if float { 3 } else { 1 }
@@ -195,9 +186,36 @@ pub fn wav_header(f: Format, frames: u64, room: bool, mask: bool) -> (Vec<u8>, V
     } else if float {
         fmt.push_u16_le(0)
     }
+    move fmt
+}
+
+/// A nonseekable RIFF stream. Both lengths stay unknown, so every other chunk
+/// must precede the samples. There is no fact count to patch on a pipe.
+pub fn pipe_header(f: Format, notes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str("RIFF")
+    out.push_u32_le(NO_LENGTH.to_u32())
+    out.push_str("WAVE")
+    push_chunk(mut out, "fmt ", format_chunk(f, f.rate > 48000))
+    out.push_bytes(notes)
+    out.push_str("data")
+    out.push_u32_le(NO_LENGTH.to_u32())
+    move out
+}
+
+/// The bytes before the sound of a new file, and those after it. With `room` the header has the same length for every
+/// number of frames, so that it can be written again when that number is known (EBU Tech 3306).
+pub fn new_header(f: Format, frames: u64, room: bool) -> (Vec<u8>, Vec<u8>) {
+    wav_header(f, frames, room, false)
+}
+
+/// Request a channel mask even on mono and stereo files, as ffmpeg does above 48 kHz.
+pub fn wav_header(f: Format, frames: u64, room: bool, mask: bool) -> (Vec<u8>, Vec<u8>) {
+    let data = frames * f.frame()
+    let pad = data % 2
     let mid: Vec<u8> = []
-    push_chunk(mut mid, "fmt ", fmt)
-    if float {
+    push_chunk(mut mid, "fmt ", format_chunk(f, mask))
+    if f.kind == .F32 {
         let n: Vec<u8> = []
         n.push_u32_le(if frames >= NO_LENGTH { NO_LENGTH.to_u32() } else { frames.to_u32() })
         push_chunk(mut mid, "fact", n)
