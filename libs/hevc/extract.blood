@@ -1,0 +1,258 @@
+/// Indexed access to one track or a pair in the same MP4 or MOV file.
+namespace hevc
+
+/// A displayed picture on the movie timeline. Its time in seconds is pts / timescale.
+@derive(Copy, Eq)
+pub struct Clock {
+    /// Absolute index in movie.tracks, not a video ordinal or a track ID.
+    pub track: u64
+    /// Zero-based display index after applying the edit list.
+    pub index: u64
+    pub pts: i64
+    pub timescale: u64
+}
+
+/// Compare exactly even when the two tracks use different clocks. Dividing
+/// by the relatively prime factors avoids overflowing a cross product.
+pub fn Clock.same_time(a: Clock, b: Clock) -> bool {
+    if a.timescale == 0 || b.timescale == 0 { return false }
+    // An MP4 media time scale is an unsigned 32-bit number.
+    if a.timescale > 0xFFFF_FFFF || b.timescale > 0xFFFF_FFFF { return false }
+    if a.timescale == b.timescale { return a.pts == b.pts }
+    let g = mp4.gcd(a.timescale, b.timescale)
+    let (x, y) = ((a.timescale / g).to_i64(), (b.timescale / g).to_i64())
+    a.pts % x == 0 && b.pts % y == 0 && a.pts / x == b.pts / y
+}
+
+/// Only metadata grows with the length of the film. Keep the presentation
+/// clock separately from the (usually much shorter) list of decode runs.
+pub struct Schedule {
+    pub track: u64
+    pub scale: u64
+    /// Every display time, including the ones a sparse request skips.
+    pub times: Vec<i64> = []
+    /// Packet runs needed by the request, including hidden references.
+    pub parts: Vec<mp4.Part> = []
+}
+
+pub fn Schedule.clock(s: Schedule, i: u64) -> Clock {
+    Clock { track: s.track, index: i, pts: s.times[i], timescale: s.scale }
+}
+
+@derive(Copy)
+struct Point { pts: i64, packet: u64, key: bool }
+
+/// Sort within each edit, not across edits. A leading B picture can be
+/// stored after a CRA but shown before it, and needs the preceding group.
+/// Start at the last sync sample in *display* order. End just past the
+/// furthest requested packet in *decode* order, including its references.
+fn Schedule.add(mut s: Schedule, part: mp4.Part, mut points: Vec<Point>, indices: [u64], mut next: u64, covered: i64 = std.i64.MIN) fails { Bad } {
+    points.sort_by { a, b => a.pts.cmp(b.pts) }
+    // Snap only the remainder of a picture cut by this edit. Without a
+    // preceding sample covering that interval, even a one-tick delay is
+    // real and must reach check_pair unchanged.
+    let shift = if !points.is_empty() && points[0].pts <= covered { part.shift + part.from - points[0].pts } else { part.shift }
+    let base = s.parts.len()
+    let first = part.first
+    for p in points {
+        let index = s.times.len()
+        if index >= mp4.MOST { fail Bad { why: "too many displayed pictures in track ${s.track}" } }
+        let time = p.pts + shift
+        if index > 0 && time <= s.times[index - 1] { fail Bad { why: "ambiguous timestamp at picture $index in track ${s.track}" } }
+        s.times.push(time)
+        if p.key { first = p.packet }
+        if !indices.is_empty() && (next == indices.len() || indices[next] != index) { continue }
+        if first > p.packet { fail Bad { why: "no safe sync sample for picture $index" } }
+        next += 1
+        let n = s.parts.len()
+        if n > base && first <= s.parts[n - 1].last {
+            s.parts[n - 1].last = std.num.max(s.parts[n - 1].last, p.packet + 1)
+            s.parts[n - 1].to = p.pts + 1
+        } else {
+            s.parts.push(mp4.Part { first, last: p.packet + 1, shift, from: p.pts, to: p.pts + 1 })
+        }
+    }
+}
+
+priv fn schedule(m: mp4.Movie, track: u64, indices: [u64]) -> Schedule fails { Bad, mp4.Bad } {
+    check_track(m, track)?
+    let t = m.tracks[track]
+    if m.incomplete || t.missing != 0 || t.outside || t.timescale == 0 || t.frames != 1 {
+        fail Bad { why: "track $track is incomplete or has no usable clock" }
+    }
+    if mp4.count(m, track) > mp4.MOST { fail Bad { why: "too many packets in track $track" } }
+    for e in t.edits {
+        if e.rate != 0x10000 || e.start < -1 { fail Bad { why: "unsupported edit in track $track" } }
+    }
+    let plan = mp4.plan(m, track)?
+    let s = Schedule { track, scale: t.timescale }
+    let next: u64 = 0
+    let walk = mp4.Samples.new(track)
+    let at: u64 = 0
+    for edit in plan.parts {
+        let part = edit
+        // Without a sync table MP4 marks every sample as a key. Do not
+        // assume an arbitrary inter picture can start an HEVC decoder.
+        if !t.has_syncs && part.first < t.present { part.first = 0 }
+        let points: Vec<Point> = []
+        let covered = std.i64.MIN
+        // Keep our place for forward edits. An overlap or repeat needs
+        // an earlier sync sample, so restart the table walk in that case.
+        if part.first < at { walk = mp4.Samples.new(track); at = 0 }
+        while at < part.last {
+            let i = at
+            let .Some(p) = walk.next(m)? else { fail Bad { why: "track $track ends before packet $i" } }
+            at += 1
+            if i < part.first || p.pts >= part.to { continue }
+            if p.pts < part.from {
+                covered = std.num.max(covered, p.pts + p.duration.to_i64())
+                continue
+            }
+            points.push(Point { pts: p.pts, packet: i, key: p.key && (t.has_syncs || i >= t.present) })
+        }
+        s.add(part, mut points, indices, mut next, covered)?
+    }
+    if s.times.is_empty() { fail Bad { why: "track $track has no displayed pictures" } }
+    if !indices.is_empty() && next < indices.len() { fail Bad { why: "track $track has no picture ${indices[next]}" } }
+    move s
+}
+
+fn check_pair(a: Schedule, b: Schedule) fails { Bad } {
+    if a.times.len() != b.times.len() { fail Bad { why: "different frame counts: ${a.times.len()} and ${b.times.len()}" } }
+    for i in 0..a.times.len() {
+        let (x, y) = (a.clock(i), b.clock(i))
+        if !x.same_time(y) { fail Bad { why: "timestamp mismatch at picture $i: ${x.pts}/${x.timescale} and ${y.pts}/${y.timescale}" } }
+    }
+}
+
+priv fn missing(want: Clock) -> Bad {
+    Bad { why: "missing picture ${want.index} at ${want.pts}/${want.timescale} in track ${want.track}" }
+}
+
+/// Feed both decoders before waiting for another completion. A deep
+/// seek may need several rounds of hidden reference pictures on each.
+priv fn read_at(m: mp4.Movie, data: [u8], clocks: [Clock], mut videos: Vec<Video>, crews: [Crew], mut frames: Vec<Frame>) fails { Bad } {
+    let slots: [Option<u64>; 2] = [.None; 2]
+    loop {
+        let waiting: Option<u64> = .None
+        for k in 0..clocks.len() {
+            if slots[k] is .Some(_) { continue }
+            slots[k] = videos[k].poll_picture(crews[k], data, .Some(m), .Some(clocks[k].pts)) { false }?
+            if slots[k] is .None {
+                if videos[k].flying == 0 { fail missing(clocks[k]) }
+                waiting = .Some(k)
+            }
+        }
+        let .Some(k) = waiting else { break }
+        videos[k].wait(crews[k])
+    }
+    for k in 0..clocks.len() {
+        let .Some(at) = slots[k] else { fail missing(clocks[k]) }
+        let frame = videos[k].picture_at(at)?
+        // A missing frame cannot be replaced by a later one.
+        if frame.time != .Some(clocks[k].pts) {
+            crews[k].give_back(move frame)
+            fail missing(clocks[k])
+        }
+        frames.push_linear(move frame)
+    }
+}
+
+/// Validate absolute packet windows and the completeness of the track clock.
+priv fn validate_parts(movie: mp4.Movie, track: u64, parts: [mp4.Part]) fails { Bad } {
+    if parts.is_empty() { fail Bad { why: "no parts of track $track" } }
+    // With no ctts, DTS is also PTS. A partial ctts is different: the
+    // absent offsets cannot be inferred, even when both tracks lack them.
+    let t = movie.tracks[track]
+    if t.shifts.count > 0 {
+        let n: u64 = 0
+        for i in 0..t.shifts.count { n += std.bytes.load_u32_be(movie.head.view_of(), t.shifts.at + 8 * i).to_u64() }
+        if n != t.samples { fail Bad { why: "track $track has $n composition offsets for ${t.samples} samples" } }
+    }
+    for part in parts {
+        if part.first >= part.last || part.last > mp4.count(movie, track) || part.from >= part.to || part.shift < -mp4.TIME_LIMIT || part.shift > mp4.TIME_LIMIT {
+            fail Bad { why: "invalid packet or time range for track $track" }
+        }
+    }
+}
+
+/// Validate the complete display timelines before opening either decoder.
+pub fn schedules(m: mp4.Movie, data: [u8], tracks: [u64], indices: [u64]) -> Vec<Schedule> fails { Bad } {
+    if tracks.is_empty() || tracks.len() > 2 || (tracks.len() == 2 && tracks[0] >= tracks[1]) {
+        fail Bad { why: "give one track or two distinct tracks in file order" }
+    }
+    if data.len() != m.size { fail Bad { why: "movie size differs from the mapped file" } }
+    for i in 1..indices.len() {
+        if indices[i] <= indices[i - 1] { fail Bad { why: "display indices must increase" } }
+    }
+    let plans: Vec<Schedule> = []
+    for k in tracks {
+        let s = schedule(m, k, indices) catch { mp4.Bad { why } => fail Bad { why }, _ => ? }
+        validate_parts(m, k, s.parts)?
+        plans.push(move s)
+    }
+    if plans.len() == 2 { check_pair(plans[0], plans[1])? }
+    move plans
+}
+
+/// Read one or two absolute track indices in file order. Resolve video
+/// ordinals with [[video_track]]. An empty indices slice means every
+/// picture, otherwise give strictly increasing zero-based display indices.
+/// Both tracks use the same mapped bytes. The callback borrows each frame
+/// until it returns, including on error. One thread per track runs inline.
+@inline
+pub fn extract(m: mp4.Movie, data: [u8], tracks: [u64], indices: [u64], threads: u64, see: ([Clock], [Frame]) -> () fails E) needs { std.tasks.Tasks } fails { Bad, E } {
+    if threads == 0 || threads > 64 { fail Bad { why: "give 1 to 64 decoder threads per track" } }
+    let plans = schedules(m, data, tracks, indices)?
+    let crews = Vec.new_linear<Crew>()
+    let videos = Vec.new_linear<Video>()
+    for s in mut plans {
+        let u = Units.indexed(s.track, std.mem.take(mut s.parts))
+        crews.push_linear(Crew.new())
+        videos.push_linear(Video.new(move u, Options { threads }))
+    }
+    defer finish_extract(move videos, move crews)
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        if threads > 1 {
+            for k in 0..crews.len() {
+                for _ in 0..threads { tasks.push_linear(fork { crews[k].work(data) }) }
+            }
+        }
+        defer stop_extract(crews.view_linear(), move tasks)
+        let frames = Vec.new_linear<Frame>()
+        defer release_frames(move frames, crews.view_linear())
+        let clocks: Vec<Clock> = []
+        let count = if indices.is_empty() { plans[0].times.len() } else { indices.len() }
+        for i in 0..count {
+            let index = if indices.is_empty() { i } else { indices[i] }
+            clocks.clear()
+            for k in 0..plans.len() { clocks.push(plans[k].clock(index)) }
+            read_at(m, data, clocks, mut videos, crews.view_linear(), mut frames)?
+            see(clocks, frames.view_linear())?
+            while (try frames.pop_linear()).ok() is .Some(f) { crews[frames.len()].give_back(move f) }
+        }
+    }
+}
+
+priv fn stop_extract(crews: [Crew], move tasks: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } {
+    for k in 0..crews.len() { crews[k].stop() }
+    tasks.drain_with { move t => t.join_ok() }
+}
+
+priv fn release_frames(move frames: Vec<Frame>, crews: [Crew]) {
+    let k: u64 = 0
+    for f in move frames {
+        crews[k].give_back(move f)
+        k += 1
+    }
+}
+
+priv fn finish_extract(move videos: Vec<Video>, move crews: Vec<Crew>) {
+    let k: u64 = 0
+    for v in move videos {
+        v.close(crews[k])
+        k += 1
+    }
+    crews.drain_with { move c => c.close() }
+}

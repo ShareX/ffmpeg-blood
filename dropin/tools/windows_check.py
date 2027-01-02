@@ -141,6 +141,17 @@ try:
     check("SMEAR_FFMPEG names the program, which gets the very same words", r.stdout.decode().strip() == ascii(words), (r.stdout, r.stderr))
     r = run("-i", "nothing.xyz", "out.mp4", env={"PATH": ""})
     check("without ffmpeg the status is 127", r.returncode == 127, r.returncode)
+    # Windows passes over an empty entry of PATH, so a program next to the film must not run.
+    probe = root / "smear-probe.exe"
+    shutil.copy(SMEAR, probe)
+    for name, program in (("ffmpeg", SMEAR), ("ffprobe", str(probe))):
+        stray = root / f"{name}.exe"
+        shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "where.exe", stray)
+        for folders in (";", f"{temp};", f"{temp};;{temp}"):
+            r = run("-i", "nothing.xyz", program=program, env={"PATH": folders})
+            check(f"{name}.exe of the folder one is in does not run for PATH={folders.replace(str(temp), 'folder')}", r.returncode == 127, (r.returncode, r.stderr))
+        stray.unlink()
+    probe.unlink()
     copy = root / "ffmpeg.exe"
     shutil.copy(SMEAR, copy)
     r = run("-i", "nothing.xyz", "out.mp4", program=str(copy), env={"PATH": f"{root};{Path(FFMPEG).parent}"})

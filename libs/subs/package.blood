@@ -1,6 +1,7 @@
 /// Subtitles: SubRip, WebVTT and ASS files, their character sets, and the forms they have inside films.
+// mp4 and mkv need .Scheduler from whoever depends on them.
 Package {
     name: "subs"
-    caps: [.Fs, .Stdio, .Env]
-    deps: [Dep { name: "mp4", caps: [.Fs, .Stdio, .Env] }]
+    caps: [.Fs, .Stdio, .Env, .Scheduler]
+    deps: [Dep { name: "mp4", caps: [.Fs, .Stdio, .Env, .Scheduler] }]
 }

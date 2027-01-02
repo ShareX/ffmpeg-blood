@@ -40,12 +40,13 @@ pub fn is_nowhere(name: str) -> bool { name == "/dev/null" || (std.os.target() i
 /// What stands between two folders in PATH.
 pub const BETWEEN: str = if std.os.target() is .Windows { ";" } else { ":" }
 
-/// The name of a program in a folder of PATH. An empty entry stands for the folder one is in.
-pub fn program_in(folder: str, name: str) -> str {
+/// The name of a program in a folder of PATH. An empty entry stands for the folder one is in, but Windows passes over it: a PATH that
+/// ends with `;` is common there, and a program that lies next to a film must not run because of it.
+pub fn program_in(folder: str, name: str) -> Option<str> {
     if std.os.target() is .Windows {
         let f = folder.trim().replace("\"", "")
-        if f == "" { "./$name.exe" } else { "$f/$name.exe" }
-    } else if folder == "" { "./$name" } else { "$folder/$name" }
+        if f == "" { .None } else { .Some("$f/$name.exe") }
+    } else if folder == "" { .Some("./$name") } else { .Some("$folder/$name") }
 }
 
 /// Whether the program was called by this name, with or without `.exe`.
@@ -66,6 +67,17 @@ test "drives, devices and streams of Windows" {
     assert drive_in(b"https://a") == 0
     for x in ["nul", "NUL.mp4", "com1", "Lpt9.txt", "aux .x", "a.", "a ", "a:b", ""] { assert odd_in(x) }
     for x in ["null.mp4", "com.mp4", "com10", "a.b.mp4", "console"] { assert !odd_in(x) }
+}
+
+test "an empty entry of PATH is the folder one is in, except on Windows" {
+    if std.os.target() is .Windows {
+        for x in ["", " ", "\"\""] { assert program_in(x, "ffmpeg") is .None }
+        assert program_in("\"C:\\a b\"", "ffmpeg") == .Some("C:\\a b/ffmpeg.exe")
+        assert program_in(".", "ffmpeg") == .Some("./ffmpeg.exe")
+    } else {
+        assert program_in("", "ffmpeg") == .Some("./ffmpeg")
+        assert program_in("/usr/bin", "ffmpeg") == .Some("/usr/bin/ffmpeg")
+    }
 }
 
 /// What a process that is only a part of the job was told, or nothing for a program that somebody called. It is told only once.

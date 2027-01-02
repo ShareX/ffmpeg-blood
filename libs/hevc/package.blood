@@ -1,7 +1,7 @@
 /// Decodes HEVC (H.265) video, Main, Main 10 and Main Still Picture, from MP4 and Annex B files to raw frames.
+// mp4 and mkv need .Scheduler from whoever depends on them.
 Package {
     name: "hevc"
-    entry: "hevc.cli.main"
     caps: [.Fs, .Stdio, .Env, .Scheduler]
-    deps: [Dep { name: "mp4", caps: [.Fs, .Stdio, .Env] }]
+    deps: [Dep { name: "mp4", caps: [.Fs, .Stdio, .Env, .Scheduler] }]
 }

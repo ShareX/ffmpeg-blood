@@ -24,6 +24,7 @@ pub struct Units {
     priv sample: u64 = 0
     /// When seeking, the first sample must actually start a random access picture.
     priv need_key: bool = false
+    priv verify_start: bool = false
 }
 
 /// How a picture of a movie is presented: not at all, or at a time that counts in units of the track's time scale.
@@ -62,6 +63,27 @@ pub fn Units.plain(d: [u8]) -> Units fails { Bad } {
     Units { at: zeros + 1, start: zeros + 1, end: d.len(), samples: mp4.Samples.new(0) }
 }
 
+/// The absolute track index for a video ordinal, as in -map 0:v:N.
+/// Other video codecs count too. Never skip one to find an HEVC track.
+pub fn video_track(m: mp4.Movie, ordinal: u64) -> u64 fails { Bad } {
+    let n: u64 = 0
+    for i in 0..m.tracks.len() {
+        if m.tracks[i].handler != mp4.VIDEO { continue }
+        if n == ordinal {
+            check_track(m, i)?
+            return i
+        }
+        n += 1
+    }
+    fail Bad { why: "there is no video stream 0:v:$ordinal" }
+}
+
+fn check_track(m: mp4.Movie, track: u64) fails { Bad } {
+    if track >= m.tracks.len() { fail Bad { why: "there is no track $track" } }
+    let t = m.tracks[track]
+    if t.handler != mp4.VIDEO || t.codec != "hevc" { fail Bad { why: "track $track is not HEVC video" } }
+}
+
 /// The units of the first HEVC track of a movie. Use [[Units.of_track]] for an explicit choice.
 pub fn Units.of(move movie: mp4.Movie, keys_only: bool) -> Units fails { Bad } {
     let found: Option<u64> = .None
@@ -83,18 +105,22 @@ pub fn Units.of(move movie: mp4.Movie, keys_only: bool) -> Units fails { Bad } {
 
 /// The units of one HEVC video track. `t` counts all tracks in the movie.
 pub fn Units.of_track(move movie: mp4.Movie, t: u64, keys_only: bool) -> Units fails { Bad } {
-    if t >= movie.tracks.len() { fail Bad { why: "there is no track $t" } }
-    if movie.tracks[t].handler != mp4.VIDEO || movie.tracks[t].codec != "hevc" { fail Bad { why: "track $t is not HEVC video" } }
+    check_track(movie, t)?
     let plan = mp4.plan(movie, t) catch { mp4.Bad { why } => fail Bad { why } }
     let mp4.Plan { parts, .. } = move plan
     Units { movie: .Some(move movie), samples: mp4.Samples.new(t), track: t, keys_only, parts: move parts }
+}
+
+/// A cursor for validated parts. Both decoders can borrow the same movie.
+fn Units.indexed(track: u64, move parts: Vec<mp4.Part>) -> Units {
+    Units { samples: mp4.Samples.new(track), track, parts: move parts, verify_start: true }
 }
 
 /// The same units from the start of the file.
 pub fn Units.again(u: Units) -> Units {
     Units {
         at: u.start, start: u.start, end: if u.movie is .Some(_) { 0 } else { u.end }, movie: u.movie.clone(),
-        samples: mp4.Samples.new(u.track), track: u.track, keys_only: u.keys_only, parts: u.parts.clone(),
+        samples: mp4.Samples.new(u.track), track: u.track, keys_only: u.keys_only, parts: u.parts.clone(), verify_start: u.verify_start,
     }
 }
 
@@ -149,8 +175,13 @@ pub fn Units.feed_samples(mut u: Units, d: [u8], m: mp4.Movie, mut p: Planner, m
                 // Every part begins anew at its own key frame.
                 p.cut()?
                 u.part += 1
-                u.samples = mp4.Samples.new(u.track)
-                u.sample = 0
+                if u.verify_start { u.entry = NO_ENTRY }
+                // For forward seeks keep walking the compact sample tables. Only a
+                // repeated or overlapping edit needs to start at the beginning again.
+                if u.part < u.parts.len() && u.parts[u.part].first < u.sample {
+                    u.samples = mp4.Samples.new(u.track)
+                    u.sample = 0
+                }
                 continue
             }
             let next = u.samples.next(m) catch { mp4.Bad { why } => fail Bad { why } }
@@ -159,7 +190,7 @@ pub fn Units.feed_samples(mut u: Units, d: [u8], m: mp4.Movie, mut p: Planner, m
             if u.sample <= part.first || (u.keys_only && !s.key) { continue }
             // A missing sync table marks every sample as a key. Starting
             // on a dependent picture would silently skip to the next key.
-            u.need_key = part.first > 0 && u.sample == part.first + 1
+            u.need_key = (u.verify_start || part.first > 0) && u.sample == part.first + 1
             p.moment = Moment { hidden: part.hides(s), time: .Some(s.pts + part.shift) }
             if s.pos > d.len() || s.size > d.len() - s.pos { fail Bad { why: "the file ends inside a picture" } }
             if u.entry != s.entry {

@@ -447,7 +447,8 @@ priv fn smooth(mut p: [i16; 176], n: u64, strong: bool, bits: u64) {
 
 /// Planar, DC and angular prediction as the standard writes them (8.4.4.2.4 to 8.4.4.2.6). Samples of a row are `gap` apart. `luma` turns
 /// on the smoothing at the edges.
-@overflow(wrap)
+// No `@overflow(wrap)` here: nothing in this function wraps on purpose, and with it Blood 0.0.25 divides 128-bit numbers,
+// so a program for Windows asks for `__udivti3`, which no library there has.
 pub fn plain_intra<D: Depth>(p: [i16; 176], log: u64, mode: u64, luma: bool, bits: u64, mut out: [u8], at: u64, line: u64, gap: u64) {
     let n = 1u64 << log
     let most = (1i32 << bits.to_i32()) - 1

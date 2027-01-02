@@ -1,0 +1,42 @@
+/// Example for checking one track or a pair. Write the pictures to stdout
+/// in display and track order, and their clocks as CSV to stderr.
+namespace hevc.pairs
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            run(std.os.args())?
+            0
+        } catch {
+            mp4.Bad { why } | hevc.Bad { why } => { std.sys.Stdio.eprintln(why); 1 }
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$kind"); 1 }
+        }
+    }
+}
+
+priv fn number(s: str) -> u64 fails { hevc.Bad } {
+    std.num.parse_u64(s) catch { _ => fail hevc.Bad { why: "expected a number, got $s" } }
+}
+
+priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, mp4.Bad, hevc.Bad } {
+    if args.len() < 3 { fail hevc.Bad { why: "usage: pairs FILE pair|VIDEO THREADS [INDEX ...]" } }
+    let fd = std.sys.Fs.open(args[0], .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let movie = mp4.Movie.read(fd)?
+    let map = std.sys.Fs.mmap_ro_fd(fd)?
+    defer std.ReadMap.close(move map) ?? ()
+    let tracks: Vec<u64> = if args[1] == "pair" { [hevc.video_track(movie, 0)?, hevc.video_track(movie, 1)?] }
+        else { [hevc.video_track(movie, number(args[1])?)?] }
+    let indices: Vec<u64> = []
+    for i in 3..args.len() { indices.push(number(args[i])?) }
+    let buf = std.bytes.Bytes.new()
+    hevc.extract(movie, map.view_of(), tracks, indices, number(args[2])?) { clocks, pictures =>
+        for k in 0..clocks.len() {
+            let c = clocks[k]
+            buf.clear()
+            pictures[k].write(mut buf)
+            std.sys.Stdio.write_out(buf)?
+            std.sys.Stdio.eprintln("${c.track},${c.index},${c.pts},${c.timescale}")
+        }
+    }?
+}
