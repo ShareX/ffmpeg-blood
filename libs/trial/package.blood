@@ -2,6 +2,8 @@
 ///
 ///     blood build libs/trial --release -o trial
 ///     ./trial h264|hevc|vp9|av1|gif|webp|aac|opus COUNT
+///
+/// The other files have the calls a file converter makes, with a stop flag.
 Package {
     name: "trial"
     version: "0.1.0"
@@ -15,5 +17,6 @@ Package {
         Dep { name: "webp", caps: [.Fs, .Stdio, .Env, .Scheduler] }
         Dep { name: "aac", caps: [.Fs, .Stdio, .Env, .Scheduler] }
         Dep { name: "opus", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+        Dep { name: "vp8", caps: [.Fs, .Stdio, .Env, .Scheduler] }
     ]
 }

@@ -1,0 +1,208 @@
+/// ShareX only, not for upstream: the calls a file converter makes. Pictures go in one at a time while `threads` threads encode them; `stop` is looked
+/// at before every picture. A run that was stopped leaves no file and gives `.None`. For the tests, `halt_at` sets `stop` before that picture.
+///
+/// To stop: leave the loop, do not ask for what is left, end the threads, then close the encoder and what the threads share.
+namespace trial
+
+/// H.264 for a file that is kept (`bbh264enc --final`), as MP4. The number that each picture has when it is shown is `slot(0).id`.
+pub fn h264_final(width: u64, height: u64, count: u64, threads: u64, path: str, stop: std.sync.Atomic<bool>, halt_at: u64) -> Option<Made> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { h264enc.Bad } {
+    let aim = h264enc.Aim { width, height, rate: 25, threads }
+    aim.check()?
+    let shape: Option<h264enc.Shape> = .None
+    shape = .Some(h264enc.Shape.new(width, height, 25, 1, 0)?)
+    let .Some(wanted) = move shape else { fail h264enc.Bad { why: "no shape" } }
+    let out = h264enc.Output.open(path)?
+    out.film = true
+    let studio = h264enc.Studio.new()
+    let film = h264enc.Film.new(move aim, wanted)
+    let form = film.shape
+    let made = Made {}
+    let none: Option<std.os.Fd> = .None
+    let r = scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        if threads > 1 { for _ in 0..threads { tasks.push_linear(fork { studio.work(none) }) } }
+        let r = try h264_final_pictures(mut film, studio, mut out, count, mut made, stop, halt_at)
+        studio.stop()
+        tasks.drain_with { move t => t.join_ok() }
+        r
+    }
+    if move none is .Some(x) { std.sys.Fs.close_quiet(move x) }
+    film.finish(studio)
+    studio.close()
+    let closed = try out.close(form)
+    if stop.load(.Relaxed) {
+        std.sys.Fs.remove(path) ?? ()
+        return .None
+    }
+    r?
+    closed?
+    .Some(move made)
+}
+
+priv fn h264_final_pictures(mut film: h264enc.Film, studio: h264enc.Studio, mut out: h264enc.Output, count: u64, mut made: Made, stop: std.sync.Atomic<bool>, halt_at: u64) needs { std.sys.Fs, std.sys.Stdio } fails { h264enc.Bad } {
+    let size = film.shape.frame_size()
+    for i in 0..count {
+        if i == halt_at { stop.store(true, .Relaxed) }
+        if stop.load(.Relaxed) { return }
+        h264_final_push(mut film, studio, picture(i, size))?
+        h264_final_take(mut film, studio, mut out, false, mut made, stop)?
+    }
+    h264_final_take(mut film, studio, mut out, true, mut made, stop)?
+}
+
+priv fn h264_final_push(mut film: h264enc.Film, studio: h264enc.Studio, move samples: Vec<u8>) needs { std.sys.Fs } fails { h264enc.Bad } {
+    let none: Option<std.os.Fd> = .None
+    let r = try film.push(studio, none, h264enc.Still { samples: move samples })
+    if move none is .Some(x) { std.sys.Fs.close_quiet(move x) }
+    r?
+}
+
+priv fn h264_final_take(mut film: h264enc.Film, studio: h264enc.Studio, mut out: h264enc.Output, all: bool, mut made: Made, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Stdio } fails { h264enc.Bad } {
+    let none: Option<std.os.Fd> = .None
+    defer if move none is .Some(x) { std.sys.Fs.close_quiet(move x) }
+    while !stop.load(.Relaxed) && film.pull(studio, none, all) is .Some(d) {
+        let slot = film.slot(0)
+        let r: Result<(), h264enc.Bad> = if d.trouble is .Some(why) { .Err(h264enc.Bad { why: why.clone() }) } else { try out.add_shown(d.unit.view_of(), slot.key, slot.id, film.shape) }
+        made.packets += 1
+        made.bytes += d.unit.len()
+        studio.give_back(move d)
+        r?
+    }
+}
+
+/// VP9 as WebM, MP4 or IVF, by the ending of `path`. `sound` is an Ogg Opus file to go along in a WebM file, or "".
+pub fn vp9_file(width: u64, height: u64, count: u64, threads: u64, path: str, sound: str, stop: std.sync.Atomic<bool>, halt_at: u64) -> Option<Made> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { vp9enc.Bad } {
+    let o = vp9enc.Options { width, height, rate: 25, threads }
+    let size = o.size()?
+    let out = vp9enc.Output.open(path, vp9enc.Film { size, rate: 25, per: 1 }, sound)?
+    let crew = vp9enc.Crew.new()
+    let e = vp9enc.Encoder.new(move o, size)
+    let made = Made {}
+    let r = scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        if threads > 1 { for _ in 0..threads { tasks.push_linear(fork { crew.work(size) }) } }
+        let r = try vp9_file_pictures(mut e, crew, mut out, count, mut made, stop, halt_at)
+        crew.stop()
+        tasks.drain_with { move t => t.join_ok() }
+        r
+    }
+    e.close(crew)
+    crew.close()
+    let closed = try out.close()
+    if stop.load(.Relaxed) {
+        std.sys.Fs.remove(path) ?? ()
+        return .None
+    }
+    r?
+    closed?
+    .Some(move made)
+}
+
+priv fn vp9_file_pictures(mut e: vp9enc.Encoder, crew: vp9enc.Crew, mut out: vp9enc.Output, count: u64, mut made: Made, stop: std.sync.Atomic<bool>, halt_at: u64) needs { std.sys.Fs, std.sys.Stdio } fails { vp9enc.Bad } {
+    for i in 0..count {
+        if i == halt_at { stop.store(true, .Relaxed) }
+        if stop.load(.Relaxed) { return }
+        e.push(crew, picture(i, e.size.bytes()).view_of())?
+        vp9_file_take(mut e, crew, mut out, false, mut made, stop)?
+    }
+    e.end(crew)
+    vp9_file_take(mut e, crew, mut out, true, mut made, stop)?
+}
+
+priv fn vp9_file_take(mut e: vp9enc.Encoder, crew: vp9enc.Crew, mut out: vp9enc.Output, all: bool, mut made: Made, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Stdio } fails { vp9enc.Bad } {
+    while !stop.load(.Relaxed) && e.pull(crew, all) is .Some(p) {
+        made.packets += 1
+        made.bytes += p.data.len()
+        out.add(p)?
+    }
+}
+
+/// AV1 as MP4 or IVF. The writer keeps the file under `path.part` until it is whole.
+pub fn av1_file(width: u64, height: u64, count: u64, threads: u64, path: str, stop: std.sync.Atomic<bool>, halt_at: u64) -> Option<Made> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { av1enc.Bad } {
+    let o = av1enc.Options { threads }
+    o.check()?
+    let shape = av1enc.Shape.new(width, height, 25, 1)?
+    let out = av1enc.Output.open(path)?
+    let crew = av1enc.Crew.new()
+    let e = av1enc.Encoder.new(move o, shape)
+    let made = Made {}
+    let none: Option<std.os.Fd> = .None
+    let r = scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        if threads > 1 { for _ in 0..threads { tasks.push_linear(fork { crew.work(none) }) } }
+        let r = try av1_file_pictures(mut e, crew, mut out, count, mut made, stop, halt_at, none)
+        crew.stop()
+        tasks.drain_with { move t => t.join_ok() }
+        r
+    }
+    if move none is .Some(x) { std.sys.Fs.close_quiet(move x) }
+    e.close(crew)
+    crew.close()
+    let whole = !stop.load(.Relaxed) && r is .Ok(_)
+    let closed = try out.close(shape, whole)
+    if stop.load(.Relaxed) { return .None }
+    r?
+    closed?
+    .Some(move made)
+}
+
+priv fn av1_file_pictures(mut e: av1enc.Encoder, crew: av1enc.Crew, mut out: av1enc.Output, count: u64, mut made: Made, stop: std.sync.Atomic<bool>, halt_at: u64, none: Option<std.os.Fd>) needs { std.sys.Fs, std.sys.Stdio } fails { av1enc.Bad } {
+    let size = e.shape.width * e.shape.height * 3 / 2
+    for i in 0..count {
+        if i == halt_at { stop.store(true, .Relaxed) }
+        if stop.load(.Relaxed) { return }
+        e.push(crew, none, .Own(picture(i, size)))
+        av1_file_take(mut e, crew, mut out, false, mut made, stop)?
+    }
+    e.end(crew, none)
+    av1_file_take(mut e, crew, mut out, true, mut made, stop)?
+}
+
+priv fn av1_file_take(mut e: av1enc.Encoder, crew: av1enc.Crew, mut out: av1enc.Output, all: bool, mut made: Made, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Stdio } fails { av1enc.Bad } {
+    while !stop.load(.Relaxed) && e.pull(crew, all) is .Some(u) {
+        made.packets += 1
+        made.bytes += u.bytes.len()
+        let r = try out.add(u.bytes.view_of(), u.key, e.shape)
+        u.close(crew)
+        r?
+    }
+}
+
+/// VP8 pictures out of a WebM, Matroska, MP4 or IVF file. `data` is the whole file, open as `fd`.
+pub fn vp8_pictures(data: [u8], fd: std.os.Fd, stop: std.sync.Atomic<bool>) -> Made needs { std.sys.Fs } fails { vp8.Bad } {
+    let packets = vp8.Packets.open(data, fd)?
+    let crew = vp8.Crew.new()
+    let v = vp8.Video.new(move packets, vp8.Options {})
+    let made = Made {}
+    let r = try vp8_take(mut v, crew, data, mut made, stop)
+    v.close(crew)
+    crew.close()
+    r?
+    move made
+}
+
+priv fn vp8_take(mut v: vp8.Video, crew: vp8.Crew, data: [u8], mut made: Made, stop: std.sync.Atomic<bool>) fails { vp8.Bad } {
+    let samples = std.bytes.Bytes.new()
+    // `.None` also means stopped; `stop` tells which.
+    while v.next_unless(crew, data, stop)? is .Some(f) {
+        samples.clear()
+        f.write(mut samples)
+        made.packets += 1
+        made.bytes += samples.len()
+        crew.give_back(move f)
+    }
+}
+
+
+/// A tiny file made with ffmpeg from testsrc2, for the tests.
+priv const VP8_IVF: str = "444b49460000200056503830200020000a0000000100000005000000000000000603000000000000000000007017009d012a2000200000470885858885848802020275ba24c1be2bf8bbfaddfc07a1e3417b61faed9413e03f84ff3efc5dff01bc45f667c007f457faefb3c7f01fe73d603fa29ea03fc07ac07f867f25f439fd33f801fd51fe9fee03fc2ff92fde95e20e471f503cccf5427c8bf22bf103d8cfe807880ff0ffc90fc92a001fed3f8cdb203fc07fb67f01fd8cf641fdd3f157fa07a00ff55fc80fa0afe2dfc4ffa67e52ff5dffffca45fac5ed7d7c2a03c3ddf1c7da591abb68a550e8ef807e1ff64573d0fefff84e7a847ff5b9def1efff9816f8f42c585d7f6ddf024e33c2b646d5fcfe50c5400616e3c753792d507d9a3d0232c8ab5ca56b721877ff35c3861495383b6d8f89ca61d4891d9e8e1dcde9f7da3a69e60c3dc310f5cdc5a4f371fecc1ffa1529103e8023ad6becd5d7ffdb460dc0c101320eb3fcc0b2e34382a5116d44cfc879fa919455a99a1aaff5c2a577ffa7f313aba48c92f3bf98014c98bf31632d4bc9050bf11d3d6e7d3b7ffe7f0b057a54b9316fdaf815f13fc0132ca91491fffb45c4c16b03a907003d15bf5fed9cf49802c8636a5c7fcde838fa489abd62ff364bdeafff4482783f38677a220cfff74bc82ae2ffc0beaa7399ffda9e95d2ac174d71a178ad3fd93d696e3d3c57f76eac8a3fd3ee893fced320982fd1ba67ffe7e66296756210ef79e870784fe482d6db2e2c4c762fcf3ffcf0023b87bfd4a42f0dc3b591fff3748c8a35db9b9f60bd1b219d26bde715a99d46245dfd0c57449345075e452122b42c6bff7bdfa476c9c3b6711e59e117feab20b57891283262d0bc574e24cc21b26d81318fffefe1759a5470a063d4e6d524142fae4546c1f7536c52594715f15e59ffc09c512daf4d747480df131febfe6cdf22d9c3f1a20586c5c0a52b979741dec3642232b6b15eff996af2dbd28fff4dd0a726c07437416d45dc0f54ed5662e258a56f77847b028a521cfb9add1a38222e9348d5ba34702fbcc051b2359c8fe00bef30146c8d6723f807febe40d7edbf8a80e113c194670a6b5e4d6468ca338534d3ffff62fa829f10fd16869ffffb17d414f887e8b40000110000000100000000000000b101000510ac00180018582ff400243800410000000200000000000000f101000510ac0018088af2da048edc0f63a0d9e9ef0240322f4f02b1bafd7dfff81ef00d9ce897ebd60bc7e1b001f57c8ae370bac8bed68a6ffa5eba01392800004000000003000000000000005102000510ac001807cfe10810c4410067e601598498259707261be4776a3206fcf3d5a64c733e14ee99093879122d2c3dcbb4a80da69c3e60a8e013902b5000300000000400000000000000f101000510ac00180bb00b1811bb9039f980b1de9dbc7106e08ad7bf320580388c86682bd81021950148fa1a7802c600"
+
+pub fn vp8_sample() -> Vec<u8> { from_hex(VP8_IVF) }
+
+fn from_hex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() / 2 { out.push(nibble(s.byte(2 * i)) * 16 + nibble(s.byte(2 * i + 1))) }
+    out
+}
+
+priv fn nibble(b: u8) -> u8 { if b <= '9' { b - '0' } else { b - 'a' + 10 } }

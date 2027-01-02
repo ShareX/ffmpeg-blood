@@ -1,0 +1,47 @@
+namespace trial
+
+test "video: threaded encoders give a file, and a stop leaves none" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stem = "trial-convert-${std.perf.now_ns()}"
+        for threads in [1u64, 4] {
+            let go = std.sync.Atomic.new(false)
+            let path = "$stem-h264.mp4"
+            assert h264_final(64, 48, 40, threads, path, go, std.u64.MAX)? is .Some(_)
+            std.sys.Fs.remove(path)?
+            assert h264_final(64, 48, 200, threads, path, go, 120)? is .None
+            assert !exists(path)
+        }
+        for threads in [1u64, 4] {
+            let go = std.sync.Atomic.new(false)
+            let path = "$stem-vp9.webm"
+            assert vp9_file(64, 48, 40, threads, path, "", go, std.u64.MAX)? is .Some(_)
+            std.sys.Fs.remove(path)?
+            assert vp9_file(64, 48, 200, threads, path, "", go, 120)? is .None
+            assert !exists(path)
+        }
+        for threads in [1u64, 4] {
+            let go = std.sync.Atomic.new(false)
+            let path = "$stem-av1.mp4"
+            assert av1_file(64, 48, 40, threads, path, go, std.u64.MAX)? is .Some(_)
+            std.sys.Fs.remove(path)?
+            assert av1_file(64, 48, 200, threads, path, go, 120)? is .None
+            assert !exists(path) && !exists("$path.part")
+        }
+    }
+}
+
+test "VP8 pictures come out, and a set stop flag gives none" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let path = "trial-vp8-${std.perf.now_ns()}.ivf"
+        std.sys.Fs.write(path, vp8_sample())?
+        let data = vp8_sample()
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let all = vp8_pictures(data.view_of(), fd, std.sync.Atomic.new(false))?
+        assert all.packets == 5 && all.bytes == 5 * 32 * 32 * 3 / 2
+        assert vp8_pictures(data.view_of(), fd, std.sync.Atomic.new(true))?.packets == 0
+        std.sys.Fs.remove(path)?
+    }
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat(path)) is .Ok(_) }
