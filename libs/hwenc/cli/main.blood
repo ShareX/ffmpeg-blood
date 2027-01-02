@@ -146,6 +146,6 @@ priv fn pictures(mut feed: h264enc.Feed, mut e: hwenc.Encoder, mut out: hwenc.Ou
         feed.pass(size)
         while e.pull() is .Some(p) { out.add(e, p)? }
     }
-    let _ = e.end(stop)
+    let _ = e.end(stop)?
     while e.pull() is .Some(p) { out.add(e, p)? }
 }

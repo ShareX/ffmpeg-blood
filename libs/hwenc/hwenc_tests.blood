@@ -106,7 +106,7 @@ priv fn record(move s: Settings, count: u64, path: str) -> Vec<u64> needs { Nati
                     out.add(e, p)?
                 }
             }
-            let _ = e.end(stop)
+            let _ = e.end(stop)?
         }
         out.close(e, r is .Ok(_))?
         r?
@@ -200,7 +200,7 @@ test "a bit rate is kept, and a stop gives up the picture" {
             let r = try {
                 let pushed = e.push(picture(640, 360, 0), stop)?
                 assert !pushed && e.pull() is .None
-                assert !e.end(stop)
+                assert !e.end(stop)?
             }
             e.close()
             r?
@@ -253,7 +253,7 @@ test "a file is kept only when the video is whole" {
                         if way != 3 { while e.pull() is .Some(p) { out.add(e, p)? } }
                     }
                     if way == 2 { stop.store(true, .Relaxed) }
-                    assert e.end(stop) == (way != 1 && way != 2)
+                    assert e.end(stop)? == (way != 1 && way != 2)
                 }
                 let c = try out.close(e, true)
                 r?

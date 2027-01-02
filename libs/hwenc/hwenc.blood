@@ -209,8 +209,9 @@ pub fn Encoder.pull(mut e: Encoder) -> Option<Packet> {
 
 /// Says that no more pictures come. Then [[Encoder.pull]] until it gives none. False when `stop` is set or a picture was given up.
 ///
-/// No picture waits for a later one here, so there is nothing to wait for; other systems hold pictures back.
-pub fn Encoder.end(mut e: Encoder, stop: std.sync.Atomic<bool>) -> bool {
+/// No picture waits for a later one here, so there is nothing to wait for; other systems hold pictures back, have to be
+/// waited for and can fail.
+pub fn Encoder.end(mut e: Encoder, stop: std.sync.Atomic<bool>) -> bool needs { Native } fails { Bad } {
     e.over = true
     if stop.load(.Relaxed) { e.torn = true }
     !e.torn

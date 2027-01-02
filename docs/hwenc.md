@@ -23,7 +23,7 @@ let stop = std.sync.Atomic.new(false)
 let whole = e.push(picture, stop)?
 while e.pull() is .Some(p) { out.add(e, p)? }
 // After the last one. With false, `close` leaves no file; asked to keep a video that is not whole, it fails.
-let done = whole && e.end(stop)
+let done = whole && e.end(stop)?
 while e.pull() is .Some(p) { out.add(e, p)? }
 out.close(e, done)?
 e.close()
