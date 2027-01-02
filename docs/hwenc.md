@@ -20,12 +20,12 @@ let e = hwenc.Encoder.open(hwenc.Settings { codec: .H264, width: 1920, height: 1
 let out = hwenc.Output.open("out.mp4")?
 let stop = std.sync.Atomic.new(false)
 // For each picture: all of Y, then U, then V. False means that `stop` was set.
-let _ = e.push(picture, stop)?
+let whole = e.push(picture, stop)?
 while e.pull() is .Some(p) { out.add(e, p)? }
-// After the last one.
-let _ = e.end(stop)
+// After the last one. With false, `close` leaves no file; asked to keep a video that is not whole, it fails.
+let done = whole && e.end(stop)
 while e.pull() is .Some(p) { out.add(e, p)? }
-out.close(e, true)?
+out.close(e, done)?
 e.close()
 ```
 

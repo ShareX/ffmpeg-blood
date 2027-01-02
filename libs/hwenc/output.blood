@@ -44,9 +44,16 @@ pub fn Output.add(mut o: Output, e: Encoder, p: Packet) needs { std.sys.Fs } fai
     }
 }
 
-/// Ends the file. Without `keep`, or when it cannot be written, nothing is left of it.
+/// Ends the file. Without `keep`, or when it cannot be written, nothing is left of it. Fails, and leaves nothing, when `keep` is asked for a video
+/// that is not whole: it was stopped, a picture failed, packets were not pulled or there are none.
 pub fn Output.close(move o: Output, e: Encoder, keep: bool) needs { std.sys.Fs } fails { Bad } {
-    let r = try { if keep && !o.packets.is_empty() { o.finish(e)? } }
+    let r = try {
+        if keep {
+            let why = if o.packets.len() != e.count && e.lacks() == "" { "a packet was not added" } else { e.lacks() }
+            if why != "" { fail Bad { why: "the video is not whole: $why" } }
+            o.finish(e)?
+        }
+    }
     let good = keep && !o.packets_left() && r is .Ok(_)
     let Output { fd, path, part, .. } = move o
     let c = try std.sys.Fs.close(move fd)

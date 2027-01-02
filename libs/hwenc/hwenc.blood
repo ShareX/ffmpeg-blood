@@ -83,6 +83,8 @@ pub linear struct Encoder {
     priv count: u64 = 0
     /// Whether [[Encoder.end]] was called, or a picture was given up.
     priv over: bool = false
+    /// Whether a picture was given up, so that the video is not whole.
+    priv torn: bool = false
 }
 
 /// The last message of the C layer.
@@ -170,10 +172,12 @@ pub fn Encoder.push(mut e: Encoder, picture: [u8], stop: std.sync.Atomic<bool>) 
     if e.ready.len() >= MOST_WAITING_PACKETS { fail Bad { why: "the packets have to be pulled first" } }
     if stop.load(.Relaxed) {
         e.over = true
+        e.torn = true
         return false
     }
     // Until all went well.
     e.over = true
+    e.torn = true
     if Native.send(e.handle, picture) != 1 { fail last_error() }
     let waits: u64 = 0
     loop {
@@ -194,6 +198,7 @@ pub fn Encoder.push(mut e: Encoder, picture: [u8], stop: std.sync.Atomic<bool>) 
     e.ready.push(Packet { data: move unit, place: e.count, key })
     e.count += 1
     e.over = false
+    e.torn = false
     true
 }
 
@@ -202,12 +207,21 @@ pub fn Encoder.pull(mut e: Encoder) -> Option<Packet> {
     (try e.ready.remove(0)).ok()
 }
 
-/// Says that no more pictures come. Then [[Encoder.pull]] until it gives none. False when `stop` is set.
+/// Says that no more pictures come. Then [[Encoder.pull]] until it gives none. False when `stop` is set or a picture was given up.
 ///
 /// No picture waits for a later one here, so there is nothing to wait for; other systems hold pictures back.
 pub fn Encoder.end(mut e: Encoder, stop: std.sync.Atomic<bool>) -> bool {
     e.over = true
-    !stop.load(.Relaxed)
+    if stop.load(.Relaxed) { e.torn = true }
+    !e.torn
+}
+
+/// Why a file with the packets so far would not be the whole video, or "".
+fn Encoder.lacks(e: Encoder) -> str {
+    if e.torn { return "the encoding was stopped or failed" }
+    if !e.ready.is_empty() { return "${e.ready.len()} packets were not pulled" }
+    if e.count == 0 { return "there are no pictures" }
+    ""
 }
 
 /// Lets go of everything on the card.

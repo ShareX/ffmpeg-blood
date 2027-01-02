@@ -236,3 +236,34 @@ test "noise at the best quality fits, though it gets larger than the picture was
         }
     }
 }
+
+test "a file is kept only when the video is whole" {
+    provide { Native, std.sys.MemFs, std.sys.Stdio.Null } {
+        if card(.H264) is .None { return }
+        // 0: all is well; 1: stopped before the third picture; 2: stopped at the end; 3: packets not pulled; 4: no pictures.
+        for way in 0..5u64 {
+            let e = Encoder.open(Settings { width: 640, height: 360 })?
+            let stop = std.sync.Atomic.new(false)
+            let kept = try {
+                let out = Output.open("d.mp4")?
+                let r = try {
+                    for n in 0..(if way == 4 { 0u64 } else { 3 }) {
+                        if way == 1 && n == 2 { stop.store(true, .Relaxed) }
+                        assert e.push(picture(640, 360, n), stop)? == !stop.load(.Relaxed)
+                        if way != 3 { while e.pull() is .Some(p) { out.add(e, p)? } }
+                    }
+                    if way == 2 { stop.store(true, .Relaxed) }
+                    assert e.end(stop) == (way != 1 && way != 2)
+                }
+                let c = try out.close(e, true)
+                r?
+                c is .Ok(_)
+            }
+            e.close()
+            assert kept? == (way == 0)
+            assert ((try std.sys.Fs.stat("d.mp4")) is .Ok(_)) == (way == 0)
+            assert (try std.sys.Fs.stat("d.mp4.part")) is .Err(_)
+            if way == 0 { std.sys.Fs.remove("d.mp4")? }
+        }
+    }
+}
