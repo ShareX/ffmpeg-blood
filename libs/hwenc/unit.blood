@@ -1,0 +1,165 @@
+/// What the driver writes: units with start codes. The parameter sets go into the configuration box of the file, the one unit
+/// of the picture into the packet.
+// FORK PATCH: #24
+namespace hwenc
+
+/// The parameter sets, each one unit without start code; empty until the first key picture.
+priv struct Sets {
+    video: Vec<u8> = []
+    sequence: Vec<u8> = []
+    picture: Vec<u8> = []
+}
+
+/// The units of a stream with start codes, as (start, end).
+priv fn units(d: [u8]) -> Vec<(u64, u64)> {
+    let starts: Vec<u64> = []
+    let i: u64 = 0
+    while i + 3 <= d.len() {
+        if d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1 {
+            starts.push(i + 3)
+            i += 3
+        } else {
+            i += 1
+        }
+    }
+    let out: Vec<(u64, u64)> = []
+    for n in 0..starts.len() {
+        let from = starts[n]
+        let to = if n + 1 < starts.len() { starts[n + 1] - 3 } else { d.len() }
+        // Zeros in front of the next start code belong to no unit.
+        while to > from && d[to - 1] == 0 { to -= 1 }
+        if to > from { out.push((from, to)) }
+    }
+    out
+}
+
+/// Takes one picture apart: keeps the parameter sets and gives the unit of the picture, and whether it is a key picture.
+fn Sets.split(mut s: Sets, codec: Codec, d: [u8]) -> (std.bytes.Bytes, bool) fails { Bad } {
+    let found: Option<(u64, u64)> = .None
+    let key = false
+    for (from, to) in units(d) {
+        let unit = d[from..to]
+        match codec {
+            .H264 => {
+                let kind = unit[0] & 31
+                if kind == 7 { s.sequence = unit.to_vec() }
+                if kind == 8 { s.picture = unit.to_vec() }
+                if kind == 1 || kind == 5 {
+                    if found is .Some(_) { fail Bad { why: "the driver cut a picture in pieces" } }
+                    found = .Some((from, to))
+                    key = kind == 5
+                }
+            }
+            .H265 => {
+                let kind = unit[0] >> 1 & 63
+                if kind == 32 { s.video = unit.to_vec() }
+                if kind == 33 { s.sequence = unit.to_vec() }
+                if kind == 34 { s.picture = unit.to_vec() }
+                if kind < 32 {
+                    if found is .Some(_) { fail Bad { why: "the driver cut a picture in pieces" } }
+                    found = .Some((from, to))
+                    key = kind >= 16 && kind <= 23
+                }
+            }
+        }
+    }
+    let .Some((from, to)) = found else { fail Bad { why: "the driver gave no picture" } }
+    if s.sequence.len() < 4 || s.picture.is_empty() || (codec == .H265 && s.video.is_empty()) {
+        fail Bad { why: "the driver writes no headers" }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(d[from..to])
+    (move out, key)
+}
+
+/// A unit without the bytes that keep start codes out of it.
+priv fn unescaped(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let zeros: u64 = 0
+    for x in d {
+        if zeros >= 2 && x == 3 {
+            zeros = 0
+            continue
+        }
+        zeros = if x == 0 { zeros + 1 } else { 0 }
+        out.push(x)
+    }
+    out
+}
+
+priv fn put_set(mut out: std.bytes.Bytes, unit: [u8]) {
+    out.push_u16_be(unit.len().to_u16())
+    out.push_bytes(unit)
+}
+
+/// One kind of unit of an hvcC box.
+priv fn put_array(mut out: std.bytes.Bytes, kind: u8, unit: [u8]) {
+    out.push_byte(0x80 | kind)
+    out.push_u16_be(1)
+    put_set(mut out, unit)
+}
+
+/// The avcC box (ISO/IEC 14496-15, 5.3.3).
+priv fn avc_box(s: Sets) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    // Version, then profile, its limits and the level as the sequence says them; lengths of four bytes; one of each set.
+    for x in [1u8, s.sequence[1], s.sequence[2], s.sequence[3], 0xFF, 0xE1] { out.push_byte(x) }
+    put_set(mut out, s.sequence)
+    out.push_byte(1)
+    put_set(mut out, s.picture)
+    // High profile: 4:2:0 and 8 bits.
+    if s.sequence[1] == 100 { out.push_bytes(b"\xFD\xF8\xF8\x00") }
+    mp4.boxed("avcC", out)
+}
+
+/// The hvcC box (ISO/IEC 14496-15, 8.3.3), for 4:2:0 and 8 bits.
+priv fn hevc_box(s: Sets) -> Vec<u8> fails { Bad } {
+    // Two bytes of unit header, one of the sequence, then twelve of profile, tier and level.
+    let plain = unescaped(s.sequence)
+    if plain.len() < 15 { fail Bad { why: "the driver's sequence header is too short" } }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(1)
+    out.push_bytes(plain[3..15])
+    for x in [0xF0u8, 0, 0xFC, 0xFD, 0xF8, 0xF8, 0, 0] { out.push_byte(x) }
+    // One temporal layer, lengths of four bytes, three kinds of units.
+    out.push_byte(0x0F)
+    out.push_byte(3)
+    put_array(mut out, 32, s.video)
+    put_array(mut out, 33, s.sequence)
+    put_array(mut out, 34, s.picture)
+    mp4.boxed("hvcC", out)
+}
+
+/// The parameter sets with start codes, to put in front of a stream without a container. Empty before the first packet.
+pub fn Encoder.headers(e: Encoder) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for i in 0..3u64 {
+        let set: [u8] = if i == 0 { e.sets.video } else if i == 1 { e.sets.sequence } else { e.sets.picture }
+        if set.is_empty() { continue }
+        out.push_bytes(b"\x00\x00\x00\x01")
+        out.push_bytes(set)
+    }
+    out
+}
+
+/// The boxes of the sample entry, for [[mp4.video_entry]]: avcC or hvcC, and the colours. There after the first packet.
+pub fn Encoder.setup_box(e: Encoder) -> Vec<u8> fails { Bad } {
+    if e.sets.sequence.is_empty() { fail Bad { why: "there is no packet yet" } }
+    let out = match e.codec {
+        .H264 => avc_box(e.sets),
+        .H265 => hevc_box(e.sets)?,
+    }
+    let colour = std.bytes.Bytes.new()
+    colour.push_bytes(b"nclx")
+    colour.push_u16_be(e.primaries)
+    colour.push_u16_be(e.transfer)
+    colour.push_u16_be(e.matrix)
+    colour.push_byte(if e.full_range { 0x80 } else { 0 })
+    for x in mp4.boxed("colr", colour) { out.push(x) }
+    out
+}
+
+/// The kind of the sample entry.
+pub fn Encoder.entry_name(e: Encoder) -> str {
+    match e.codec { .H264 => "avc1", .H265 => "hvc1" }
+}

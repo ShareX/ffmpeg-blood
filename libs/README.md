@@ -12,7 +12,7 @@ blood build mp3.main --release -o bbmp3
 | Area | Packages |
 | --- | --- |
 | Containers and streaming | [mp4](mp4/) · [mkv](mkv/) · [hls](hls/) · [net](net/) |
-| Video codecs | [h264](h264/) · [h264enc](h264enc/) · [hevc](hevc/) · [hevcenc](hevcenc/) · [av1](av1/) · [av1enc](av1enc/) · [vp9](vp9/) · [vp9enc](vp9enc/) · [ffv1](ffv1/) · [prores](prores/) |
+| Video codecs | [h264](h264/) · [h264enc](h264enc/) · [hevc](hevc/) · [hevcenc](hevcenc/) · [av1](av1/) · [av1enc](av1enc/) · [vp9](vp9/) · [vp9enc](vp9enc/) · [ffv1](ffv1/) · [prores](prores/) · [hwenc](hwenc/) (ShareX only, [guide](../docs/hwenc.md)) <!-- FORK PATCH: #24 --> |
 | Audio codecs | [aac](aac/) · [ac3](ac3/) · [dts](dts/) · [flac](flac/) · [mp3](mp3/) · [opus](opus/) · [vorbis](vorbis/) |
 | Audio processing | [loud](loud/) · [resample](resample/) · [sound](sound/) |
 | Images and text | [frames](frames/) · [gif](gif/) · [jpeg](jpeg/) · [webp](webp/) · [thumbs](thumbs/) · [titles](titles/) · [subs](subs/) |

@@ -58,7 +58,7 @@ jobs:
           - name: reading
             list: mp4 mkv subs h264 hevc vp8 vp9 av1 thumbs jpeg frames frames/cli webp hls
           - name: sound and writing
-            list: aac mp3 opus vorbis flac ac3 resample loud gif scale h264enc hevcenc vp9enc av1enc trial
+            list: aac mp3 opus vorbis flac ac3 resample loud gif scale h264enc hevcenc vp9enc av1enc trial hwenc
     steps:
       # Blood reads the sources byte for byte, so Windows must not change the line ends.
       - name: Keep Unix line ends
@@ -86,6 +86,10 @@ jobs:
           dir="$(dirname "$exe")"
           if [[ "$RUNNER_OS" == Windows ]]; then dir="$(cygpath -w "$dir")"; fi
           echo "$dir" >> "$GITHUB_PATH"
+      # So that the VA-API part of libs/hwenc is compiled and run. The runners have no graphics card.
+      - name: Install libva
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libva-dev
       - name: Test
         shell: bash
         env:

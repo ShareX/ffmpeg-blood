@@ -1,0 +1,11 @@
+// FORK PATCH: #24
+Package {
+    name: "hwenc.cli"
+    entry: "hwenc.cli.main"
+    deps: [
+        Dep { name: "hwenc", caps: [.Fs, .Stdio, .Env, .Scheduler], allow_ffi: true }
+        // The reader of Y4M files.
+        Dep { name: "h264enc", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+    ]
+    caps: [.Fs, .Stdio, .Env, .Scheduler]
+}

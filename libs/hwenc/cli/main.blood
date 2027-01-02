@@ -1,0 +1,151 @@
+/// The bbhwenc command.
+// FORK PATCH: #24
+namespace hwenc.cli
+
+priv const USAGE: str = """
+    bbhwenc formats [--device D]
+        says what the graphics card of this computer can encode
+    bbhwenc [--codec h264|h265] [--quality Q | --bitrate B] [--gop N] [--device D] IN -o OUT
+        IN is a Y4M file with 4:2:0 and 8 bits, - is the standard input. OUT is an MP4 file.
+        --quality: 1 (large) to 51 (small), 23 if nothing is said. --bitrate: bits per second.
+        --device: on Linux a render node such as /dev/dri/renderD129; the first that can if nothing is said.
+    """
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, hwenc.Native } { run(std.os.args()) }
+}
+
+/// Runs one command line and returns the exit status: 0 done, 1 refused, 2 wrong use.
+pub fn run(args: Vec<str>) -> u8 needs { hwenc.Native, std.sys.Fs, std.sys.Stdio } {
+    try {
+        command(args)?
+        0
+    } catch {
+        Usage {} => {
+            std.sys.Stdio.eprintln(USAGE)
+            2
+        }
+        hwenc.Bad { why } => {
+            std.sys.Stdio.eprintln("bbhwenc: $why")
+            1
+        }
+        h264enc.Bad { why } => {
+            std.sys.Stdio.eprintln("bbhwenc: $why")
+            1
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Usage {}
+
+priv fn number(s: str) -> u64 fails { Usage } { std.num.parse_u64(s) catch { _ => fail Usage {} } }
+
+priv fn command(args: Vec<str>) needs { hwenc.Native, std.sys.Fs, std.sys.Stdio } fails { Usage, hwenc.Bad, h264enc.Bad } {
+    let codec = hwenc.Codec.H264
+    let quality: u64 = 23
+    let bitrate: Option<u64> = .None
+    let gop: u64 = 120
+    let device = ""
+    let input = ""
+    let output = ""
+    let list = false
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "formats" && i == 1 {
+            list = true
+        } else if a.starts_with("-") && a != "-" {
+            if i >= args.len() { fail Usage {} }
+            let v = args[i].clone()
+            i += 1
+            if a == "--codec" {
+                if v == "h264" { codec = .H264 } else if v == "h265" { codec = .H265 } else { fail Usage {} }
+            } else if a == "--quality" {
+                quality = number(v)?
+            } else if a == "--bitrate" {
+                bitrate = .Some(number(v)?)
+            } else if a == "--gop" {
+                gop = number(v)?
+            } else if a == "--device" {
+                device = v.clone()
+            } else if a == "-o" {
+                output = v.clone()
+            } else {
+                fail Usage {}
+            }
+        } else if input == "" {
+            input = a.clone()
+        } else {
+            fail Usage {}
+        }
+    }
+    if list {
+        for c in [hwenc.Codec.H264, .H265] {
+            let name = if c == .H264 { "h264" } else { "h265" }
+            match try hwenc.format(c, device) {
+                .Ok(f) => say("$name: ${f.min_width}x${f.min_height} to ${f.max_width}x${f.max_height}\n")?,
+                .Err(hwenc.Bad { why }) => say("$name: none ($why)\n")?,
+            }
+        }
+        return
+    }
+    if input == "" || output == "" { fail Usage {} }
+    let feed = h264enc.Feed.open(input)?
+    let s = hwenc.Settings { codec, width: 0, height: 0, quality, bitrate, gop, device: device.clone() }
+    let r = try { film(mut feed, move s, output)? }
+    feed.close()
+    r?
+}
+
+priv fn line(mut feed: h264enc.Feed) -> [u8] needs { std.sys.Fs, std.sys.Stdio } fails { hwenc.Bad } {
+    feed.line() catch { h264enc.Bad { why } => fail hwenc.Bad { why: why.clone() } }
+}
+
+/// Writes to the standard output.
+priv fn say(s: str) needs { std.sys.Stdio } fails { hwenc.Bad } {
+    std.sys.Stdio.write_out(std.bytes.of_str(s)) catch { e => fail hwenc.Bad { why: "${e.kind}" } }
+}
+
+/// Reads the header of the input, encodes all pictures and writes the file.
+priv fn film(mut feed: h264enc.Feed, move s: hwenc.Settings, path: str) needs { hwenc.Native, std.sys.Fs, std.sys.Stdio } fails { hwenc.Bad } {
+    let first = line(mut feed)?
+    if !h264enc.is_y4m(first) { fail hwenc.Bad { why: "the input is no Y4M file" } }
+    let head = h264enc.Header.read(first) catch { h264enc.Bad { why } => fail hwenc.Bad { why: why.clone() } }
+    feed.pass(head.length)
+    s.width = head.width
+    s.height = head.height
+    s.rate = if head.rate == 0 { 25 } else { head.rate }
+    s.per = if head.rate == 0 { 1 } else { head.per }
+    s.full_range = head.full_range
+    s.pixel_wide = head.across
+    s.pixel_high = head.down
+    let e = hwenc.Encoder.open(s)?
+    let r = try {
+        let out = hwenc.Output.open(path)?
+        let r = try { pictures(mut feed, mut e, mut out)? }
+        out.close(e, r is .Ok(_))?
+        r?
+    }
+    e.close()
+    r?
+}
+
+priv fn pictures(mut feed: h264enc.Feed, mut e: hwenc.Encoder, mut out: hwenc.Output) needs { hwenc.Native, std.sys.Fs, std.sys.Stdio } fails { hwenc.Bad } {
+    let stop = std.sync.Atomic.new(false)
+    let size = e.picture_size()
+    loop {
+        let head = line(mut feed)?
+        if head.is_empty() { break }
+        let n = h264enc.after_frame_line(head, 0) catch { h264enc.Bad { why } => fail hwenc.Bad { why: why.clone() } }
+        feed.pass(n)
+        let d = feed.see(size) catch { h264enc.Bad { why } => fail hwenc.Bad { why: why.clone() } }
+        if d.len() < size { fail hwenc.Bad { why: "the last picture is not complete" } }
+        let _ = e.push(d[0..size], stop)?
+        feed.pass(size)
+        while e.pull() is .Some(p) { out.add(e, p)? }
+    }
+    let _ = e.end(stop)
+    while e.pull() is .Some(p) { out.add(e, p)? }
+}

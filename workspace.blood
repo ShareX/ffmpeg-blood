@@ -46,6 +46,9 @@ Workspace {
         "libs/hls",
         "libs/hls/cli",
         "libs/hls/fuzz",
+        // FORK PATCH: #24
+        "libs/hwenc",
+        "libs/hwenc/cli",
         "libs/jpeg",
         "libs/loud",
         "libs/loud/cli",

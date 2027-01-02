@@ -18,6 +18,8 @@ caps="[.Env, .Fs, .Scheduler, .Stdio]"
   for p in mp4 mkv h264 hevc vp8 vp9 av1 h264enc hevcenc vp9enc av1enc aac opus mp3 gif webp frames scale resample hls vorbis flac ac3; do
     printf '        Dep { name: "%s", caps: %s, source: .Git { url: "file://%s", rev: "%s", path: "libs/%s" } }\n' "$p" "$caps" "$root" "$rev" "$p"
   done
+  # Has C of its own (patch 24).
+  printf '        Dep { name: "hwenc", caps: %s, allow_ffi: true, source: .Git { url: "file://%s", rev: "%s", path: "libs/hwenc" } }\n' "$caps" "$root" "$rev"
   printf '    ]\n    grants: [\n        Grant { via: ["mkv", "subs"], caps: %s }\n        Grant { via: ["aac", "loud"], caps: %s }\n    ]\n}\n' "$caps" "$caps"
 } > "$project/package.blood"
 printf '/// Only here so that there is something to check.\nnamespace consumer\n\npub fn nothing() -> u64 { 0 }\n' > "$project/consumer.blood"

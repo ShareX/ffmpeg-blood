@@ -1,0 +1,43 @@
+/// The C layer in `native/`. Layouts match `native/hwenc.h`, which also says what each function does.
+// FORK PATCH: #24
+namespace hwenc
+
+@derive(Copy) @repr(transparent) pub struct Handle { priv raw: u64 }
+
+@derive(Copy) @repr(C)
+pub struct CSettings {
+    pub codec: i32
+    pub width: i32
+    pub height: i32
+    pub rate: i32
+    pub per: i32
+    pub qp: i32
+    pub bitrate: i32
+    pub gop: i32
+    pub level: i32
+    pub primaries: i32
+    pub transfer: i32
+    pub matrix: i32
+    pub full_range: i32
+    pub pixel_wide: i32
+    pub pixel_high: i32
+}
+
+@derive(Copy) @repr(C)
+pub struct CLimits {
+    pub min_width: i32 = 0
+    pub min_height: i32 = 0
+    pub max_width: i32 = 0
+    pub max_height: i32 = 0
+}
+
+pub shareable extern service Native {
+    fn error(mut text: [u8]) -> u64 = "bbh_error"
+    fn probe(codec: i32, device: [u8], mut limits: CLimits) -> i32 = "bbh_probe"
+    fn open(settings: CSettings, device: [u8]) -> Option<Handle> = "bbh_open"
+    fn send(encoder: Handle, picture: [u8]) -> i32 = "bbh_send"
+    fn wait(encoder: Handle) -> i32 = "bbh_wait"
+    fn size(encoder: Handle) -> i64 = "bbh_size"
+    fn take(encoder: Handle, mut out: [u8]) -> i64 = "bbh_take"
+    fn close(encoder: Handle) = "bbh_close"
+}

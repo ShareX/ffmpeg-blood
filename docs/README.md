@@ -22,7 +22,7 @@ The [library directory](../libs/) holds the codecs and processing tools.
 | --- | --- |
 | Containers | [MP4 and MOV](mp4.md) · [Matroska and WebM](mkv.md) · [HLS and MPEG-TS](hls.md) |
 | H.264 | [Decoder](h264.md) · [Additional formats](h264more.md) · [Preview encoder](h264enc.md) · [Final encoder](h264final.md) |
-| HEVC, AV1 and VP9 | [HEVC](hevc.md) · [HEVC encoder](hevcenc.md) · [AV1](av1.md) · [AV1 encoder](av1enc.md) · [VP9](vp9.md) · [VP9 encoder](vp9enc.md) |
+| HEVC, AV1 and VP9 | [HEVC](hevc.md) · [HEVC encoder](hevcenc.md) · [AV1](av1.md) · [AV1 encoder](av1enc.md) · [VP9](vp9.md) · [VP9 encoder](vp9enc.md) · [Graphics card encoders](hwenc.md) (ShareX only) <!-- FORK PATCH: #24 --> |
 | Video workflows | [Conversion](convert.md) · [ProRes](prores.md) · [FFV1](ffv1.md) · [Screen capture](capture.md) · [Network I/O](net.md) |
 | Audio codecs | [MP3](mp3.md) · [AAC](aac.md) · [Opus](opus.md) · [FLAC](flac.md) · [Vorbis](vorbis.md) · [AC-3](ac3.md) · [DTS](dts.md) |
 | Audio processing | [Sound](sound.md) · [Resampling](resample.md) · [Loudness](loudness.md) |

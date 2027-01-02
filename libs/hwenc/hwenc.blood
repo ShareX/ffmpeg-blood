@@ -1,0 +1,217 @@
+/// H.264 and H.265 on the graphics card. Ask [[formats]] what this computer can, then [[Encoder.open]], [[Encoder.push]] a
+/// picture, [[Encoder.pull]] the finished packets, [[Encoder.end]] and [[Encoder.close]]. The packets are what the software
+/// encoders give: one unit without start code each, in the order in which they are coded.
+///
+/// Pictures are planar 4:2:0 with 8 bits: all of Y, then U, then V.
+// FORK PATCH: #24
+namespace hwenc
+
+/// Why something could not be done, in words.
+pub struct Bad { pub why: str }
+
+@derive(Copy, Eq)
+pub enum Codec {
+    H264
+    H265
+}
+
+/// A codec that this computer can encode, and the sizes that it takes. Both sides must be even.
+@derive(Copy)
+pub struct Format {
+    pub codec: Codec
+    pub min_width: u64
+    pub min_height: u64
+    pub max_width: u64
+    pub max_height: u64
+}
+
+pub struct Settings {
+    pub codec: Codec = .H264
+    pub width: u64
+    pub height: u64
+    /// Frames per second as a fraction.
+    pub rate: u64 = 30
+    pub per: u64 = 1
+    /// The quantiser, from 1 (large) to 51 (small). It is used when there is no bit rate.
+    pub quality: u64 = 23
+    /// Bits per second.
+    pub bitrate: Option<u64> = .None
+    /// Pictures from one key frame to the next.
+    pub gop: u64 = 120
+    /// What the samples stand for, as in ISO/IEC 23091-2; 1 is BT.709, 6 is BT.601, 2 is unknown.
+    pub primaries: u16 = 1
+    pub transfer: u16 = 1
+    pub matrix: u16 = 1
+    pub full_range: bool = false
+    /// The shape of a pixel, when it is not square; 0 for square ones.
+    pub pixel_wide: u64 = 0
+    pub pixel_high: u64 = 0
+    /// Which card, on Linux the name of a render node such as /dev/dri/renderD129; empty for the first that can.
+    pub device: str = ""
+}
+
+/// A coded picture.
+pub struct Packet {
+    /// One unit, without start code and without length.
+    pub data: std.bytes.Bytes
+    /// The place of the picture in the order in which they are shown. Here that is also the order in which they are coded.
+    pub place: u64
+    pub key: bool
+}
+
+/// The most packets that wait for [[Encoder.pull]].
+priv const MOST_WAITING_PACKETS: u64 = 16
+/// Waits of 10 ms before a card that does not answer is given up.
+priv const MOST_WAITS: u64 = 500
+priv const MOST_PICTURE: i64 = 1 << 30
+
+pub linear struct Encoder {
+    priv handle: Handle
+    priv codec: Codec
+    pub width: u64
+    pub height: u64
+    pub rate: u64
+    pub per: u64
+    pub pixel_wide: u64
+    pub pixel_high: u64
+    priv primaries: u16
+    priv transfer: u16
+    priv matrix: u16
+    priv full_range: bool
+    priv ready: Vec<Packet> = []
+    priv sets: Sets = Sets {}
+    priv count: u64 = 0
+    /// Whether [[Encoder.end]] was called, or a picture was given up.
+    priv over: bool = false
+}
+
+/// The last message of the C layer.
+priv fn last_error() -> Bad needs { Native } {
+    let text = [0u8; 256]
+    let n = std.num.clamp(Native.error(mut text[..]), 0, 256)
+    Bad { why: std.text.from_utf8_lossy(text[0..n]) }
+}
+
+priv fn number_of(c: Codec) -> i32 {
+    match c { .H264 => 0, .H265 => 1 }
+}
+
+/// What one codec can here, or why it cannot be used. `device` as in [[Settings.device]].
+pub fn format(codec: Codec, device: str) -> Format needs { Native } fails { Bad } {
+    let limits = CLimits {}
+    if Native.probe(number_of(codec), std.bytes.of_str(device), mut limits) != 1 { fail last_error() }
+    Format {
+        codec, min_width: limits.min_width.to_u64(), min_height: limits.min_height.to_u64(),
+        max_width: limits.max_width.to_u64(), max_height: limits.max_height.to_u64(),
+    }
+}
+
+/// What this computer can encode. Nothing where there is no card, no driver or no support for this system; [[format]] says why.
+pub fn formats() -> Vec<Format> needs { Native } {
+    let out: Vec<Format> = []
+    for codec in [Codec.H264, .H265] {
+        let r = try format(codec, "")
+        if r is .Ok(f) { out.push(f) }
+    }
+    out
+}
+
+/// The settings for the C layer, with everything refused that no card takes. Sizes are checked again against the card.
+priv fn checked(s: Settings) -> CSettings fails { Bad } {
+    if s.width < 16 || s.height < 16 || s.width > 16384 || s.height > 16384 || s.width % 2 != 0 || s.height % 2 != 0 {
+        fail Bad { why: "the size ${s.width}x${s.height} is not possible: both sides must be even, from 16 to 16384" }
+    }
+    if s.rate == 0 || s.per == 0 || s.rate > 0x3FFF_FFFF || s.per > 0x3FFF_FFFF || s.rate / s.per > 1000 || s.per / s.rate > 1000 {
+        fail Bad { why: "the frame rate ${s.rate}/${s.per} is not possible" }
+    }
+    if s.quality < 1 || s.quality > 51 { fail Bad { why: "the quality must be from 1 to 51" } }
+    if s.gop < 1 || s.gop > 10000 { fail Bad { why: "the distance of key frames must be from 1 to 10000" } }
+    if s.pixel_wide > 65535 || s.pixel_high > 65535 { fail Bad { why: "the shape of a pixel is not possible" } }
+    let bitrate = s.bitrate ?? 0
+    if s.bitrate is .Some(b) { if b < 10_000 || b > 2_000_000_000 { fail Bad { why: "the bit rate must be from 10000 to 2000000000" } } }
+    let kbits = bitrate / 1000
+    let level: u64 = match s.codec {
+        .H264 => {
+            let shape = h264enc.Shape.new(s.width, s.height, s.rate, s.per, kbits) catch { h264enc.Bad { why } => fail Bad { why: why.clone() } }
+            shape.level
+        }
+        .H265 => {
+            let shape = hevcenc.Shape.new(s.width, s.height, 8, s.rate, s.per, kbits) catch { hevcenc.Bad { why } => fail Bad { why: why.clone() } }
+            shape.level
+        }
+    }
+    CSettings {
+        codec: number_of(s.codec), width: s.width.to_i32(), height: s.height.to_i32(), rate: s.rate.to_i32(), per: s.per.to_i32(),
+        qp: s.quality.to_i32(), bitrate: bitrate.to_i32(), gop: s.gop.to_i32(), level: level.to_i32(),
+        primaries: s.primaries.to_i32(), transfer: s.transfer.to_i32(), matrix: s.matrix.to_i32(), full_range: if s.full_range { 1 } else { 0 },
+        pixel_wide: s.pixel_wide.to_i32(), pixel_high: s.pixel_high.to_i32(),
+    }
+}
+
+pub fn Encoder.open(s: Settings) -> Encoder needs { Native } fails { Bad } {
+    let c = checked(s)?
+    let opened = Native.open(c, std.bytes.of_str(s.device))
+    let .Some(handle) = opened else { fail last_error() }
+    Encoder {
+        handle, codec: s.codec, width: s.width, height: s.height, rate: s.rate, per: s.per,
+        pixel_wide: s.pixel_wide, pixel_high: s.pixel_high, primaries: s.primaries, transfer: s.transfer, matrix: s.matrix,
+        full_range: s.full_range,
+    }
+}
+
+/// How many bytes a picture has.
+pub fn Encoder.picture_size(e: Encoder) -> u64 { e.width * e.height * 3 / 2 }
+
+/// Encodes the next picture; its packet is then there for [[Encoder.pull]]. False when `stop` was set: the picture is given
+/// up and no more are taken. It looks at `stop` every 10 ms.
+pub fn Encoder.push(mut e: Encoder, picture: [u8], stop: std.sync.Atomic<bool>) -> bool needs { Native } fails { Bad } {
+    if e.over { fail Bad { why: "the encoder takes no more pictures" } }
+    if picture.len() != e.picture_size() { fail Bad { why: "a picture has ${e.picture_size()} bytes, not ${picture.len()}" } }
+    if e.ready.len() >= MOST_WAITING_PACKETS { fail Bad { why: "the packets have to be pulled first" } }
+    if stop.load(.Relaxed) {
+        e.over = true
+        return false
+    }
+    // Until all went well.
+    e.over = true
+    if Native.send(e.handle, picture) != 1 { fail last_error() }
+    let waits: u64 = 0
+    loop {
+        let done = Native.wait(e.handle)
+        if done == 1 { break }
+        if done < 0 { fail last_error() }
+        if stop.load(.Relaxed) { return false }
+        waits += 1
+        if waits >= MOST_WAITS { fail Bad { why: "the graphics card does not answer" } }
+    }
+    let size = Native.size(e.handle)
+    if size < 0 { fail last_error() }
+    if size == 0 || size > MOST_PICTURE { fail Bad { why: "the driver made a picture of $size bytes" } }
+    let coded = std.bytes.Bytes.zeroed(size.to_u64())
+    if Native.take(e.handle, mut coded) != size { fail last_error() }
+    let (unit, key) = Sets.split(mut e.sets, e.codec, coded)?
+    if e.count == 0 && !key { fail Bad { why: "the first picture of the driver is no key picture" } }
+    e.ready.push(Packet { data: move unit, place: e.count, key })
+    e.count += 1
+    e.over = false
+    true
+}
+
+/// The oldest packet that was not taken yet.
+pub fn Encoder.pull(mut e: Encoder) -> Option<Packet> {
+    (try e.ready.remove(0)).ok()
+}
+
+/// Says that no more pictures come. Then [[Encoder.pull]] until it gives none. False when `stop` is set.
+///
+/// No picture waits for a later one here, so there is nothing to wait for; other systems hold pictures back.
+pub fn Encoder.end(mut e: Encoder, stop: std.sync.Atomic<bool>) -> bool {
+    e.over = true
+    !stop.load(.Relaxed)
+}
+
+/// Lets go of everything on the card.
+pub fn Encoder.close(move e: Encoder) needs { Native } {
+    let Encoder { handle, .. } = move e
+    Native.close(handle)
+}

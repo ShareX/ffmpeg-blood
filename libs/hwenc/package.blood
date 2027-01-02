@@ -1,0 +1,25 @@
+/// ShareX only: H.264 and H.265 on the graphics card, through the system's own interfaces. Linux uses VA-API; elsewhere the
+/// answer is "none" for now.
+// FORK PATCH: #24
+Package {
+    name: "hwenc"
+    caps: [.Fs, .Stdio, .Env, .Scheduler]
+    deps: [
+        Dep { name: "mp4", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+        // The level that a size and rate need.
+        Dep { name: "h264enc", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+        Dep { name: "hevcenc", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+    ]
+    // The decoders, for the tests.
+    test_deps: [
+        Dep { name: "h264", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+        Dep { name: "hevc", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+    ]
+    ffi: Ffi {
+        symbols: ["bbh_*"]
+        common: Link { include_dirs: ["native"] }
+        linux: Link { c_sources: ["native/va.c"], c_flags: ["-O2", "-Wall"], libs: ["dl"] }
+        macos: Link { c_sources: ["native/none.c"] }
+        windows: Link { c_sources: ["native/none.c"] }
+    }
+}

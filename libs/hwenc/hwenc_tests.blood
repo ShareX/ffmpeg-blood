@@ -1,0 +1,218 @@
+/// The parts without a card run everywhere; the ones with a card say that they were skipped where there is none.
+// FORK PATCH: #24
+namespace hwenc
+
+/// A film with a pattern that moves.
+priv fn picture(width: u64, height: u64, n: u64) -> Vec<u8> {
+    let p: Vec<u8> = []
+    for c in 0..3u64 {
+        let part: u64 = if c == 0 { 1 } else { 2 }
+        for y in 0..height / part {
+            for x in 0..width / part {
+                let (u, v) = (x * part + 3 * n, y * part + n)
+                p.push(((u * u / 90 + v * 2 + (u / 16 + v / 16) % 2 * 60 + c * 40) % 200 + 28).to_u8())
+            }
+        }
+    }
+    p
+}
+
+priv fn why_not(s: Settings) -> str needs { Native } {
+    match try Encoder.open(s) {
+        .Ok(e) => {
+            e.close()
+            ""
+        }
+        .Err(Bad { why }) => why.clone(),
+    }
+}
+
+test "the units of a driver are taken apart, and the parameter sets go into the box" {
+    let s = Sets {}
+    // Sequence and picture parameters, something extra, and a key picture; start codes of three and four bytes.
+    let d: [u8] = b"\x00\x00\x00\x01\x67\x64\x00\x28\xAC\x00\x00\x01\x68\xEE\x3C\x00\x00\x01\x06\x01\x80\x00\x00\x00\x01\x65\x88\x80"
+    let (unit, key) = Sets.split(mut s, .H264, d)?
+    assert key && std.slice.eq(unit, b"\x65\x88\x80")
+    let box_ = avc_box(s)
+    assert std.slice.eq(box_[4..8], b"avcC") && box_[9] == 100 && box_[11] == 40
+    assert std.slice.eq(box_[14..19], b"\x00\x05\x67\x64\x00")
+    let (next, again) = Sets.split(mut s, .H264, b"\x00\x00\x01\x41\x9A\x22")?
+    assert !again && std.slice.eq(next, b"\x41\x9A\x22")
+}
+
+test "H.265 units, with the bytes that keep start codes out removed from the profile" {
+    let s = Sets {}
+    let d: [u8] = b"\x00\x00\x01\x40\x01\x0C\x00\x00\x01\x42\x01\x01\x01\x60\x00\x00\x03\x00\x90\x00\x00\x03\x00\x00\x03\x00\x5D\xA0\x00\x00\x01\x44\x01\xC1\x00\x00\x01\x26\x01\xAF"
+    let (unit, key) = Sets.split(mut s, .H265, d)?
+    assert key && std.slice.eq(unit, b"\x26\x01\xAF")
+    let box_ = hevc_box(s)?
+    assert std.slice.eq(box_[4..8], b"hvcC")
+    // Profile 1, its flags, six bytes of limits, and level 93.
+    assert std.slice.eq(box_[9..21], b"\x01\x60\x00\x00\x00\x90\x00\x00\x00\x00\x00\x5D")
+}
+
+test "a driver without headers and two pictures in one are refused" {
+    let s = Sets {}
+    let r = try Sets.split(mut s, .H264, b"\x00\x00\x01\x65\x88")
+    assert r is .Err(Bad { why: _ })
+    let two = try Sets.split(mut s, .H264, b"\x00\x00\x01\x65\x88\x00\x00\x01\x65\x88")
+    assert two is .Err(Bad { why: _ })
+}
+
+test "settings that no card takes are refused before anything is opened" {
+    for (w, h) in [(0u64, 64u64), (65, 64), (64, 63), (100_000, 64), (64, 1 << 40)] {
+        assert try { checked(Settings { width: w, height: h })? } is .Err(_)
+    }
+    assert try { checked(Settings { width: 640, height: 360, rate: 0 })? } is .Err(_)
+    assert try { checked(Settings { width: 640, height: 360, quality: 52 })? } is .Err(_)
+    assert try { checked(Settings { width: 640, height: 360, gop: 0 })? } is .Err(_)
+    assert try { checked(Settings { width: 640, height: 360, bitrate: .Some(1) })? } is .Err(_)
+    let c = checked(Settings { width: 1920, height: 1080, codec: .H265 })?
+    assert c.codec == 1 && c.level == 120
+}
+
+test "a device that is not there gives a reason" {
+    provide { Native } {
+        let why = why_not(Settings { width: 640, height: 360, device: "/nowhere/renderD128" })
+        assert why != ""
+    }
+}
+
+/// The card's limits, or none with the reason told.
+priv fn card(codec: Codec) -> Option<Format> needs { Native, std.sys.Stdio } {
+    match try format(codec, "") {
+        .Ok(f) => .Some(f),
+        .Err(Bad { why }) => {
+            std.sys.Stdio.eprintln("hwenc: no card for this test, nothing was encoded: $why")
+            .None
+        }
+    }
+}
+
+/// Encodes `count` pictures into `path`, and returns which were key pictures.
+priv fn record(move s: Settings, count: u64, path: str) -> Vec<u64> needs { Native, std.sys.Fs } fails { Bad } {
+    let (w, h) = (s.width, s.height)
+    let e = Encoder.open(s)?
+    let r = try {
+        let out = Output.open(path)?
+        let stop = std.sync.Atomic.new(false)
+        let keys: Vec<u64> = []
+        let r = try {
+            for n in 0..count {
+                let pushed = e.push(picture(w, h, n), stop)?
+                if !pushed { fail Bad { why: "stopped" } }
+                while e.pull() is .Some(p) {
+                    if p.key { keys.push(p.place) }
+                    out.add(e, p)?
+                }
+            }
+            let _ = e.end(stop)
+        }
+        out.close(e, r is .Ok(_))?
+        r?
+        keys
+    }
+    e.close()
+    r?
+}
+
+/// The mean difference of a decoded picture to the one that was encoded, in hundredths.
+priv fn off(got: [u8], w: u64, h: u64, n: u64) -> u64 {
+    let want = picture(w, h, n)
+    assert got.len() == want.len()
+    let sum: u64 = 0
+    for i in 0..want.len() { sum += if got[i] > want[i] { (got[i] - want[i]).to_u64() } else { (want[i] - got[i]).to_u64() } }
+    sum * 100 / want.len()
+}
+
+priv const WIDTH: u64 = 322
+priv const HEIGHT: u64 = 242
+priv const COUNT: u64 = 40
+
+test "H.264 from the card is decoded by our own decoder to the same pictures" {
+    provide { Native, std.sys.MemFs, std.sys.Stdio.Null } {
+        if card(.H264) is .None { return }
+        let keys = record(Settings { width: WIDTH, height: HEIGHT, gop: 15 }, COUNT, "a.mp4")?
+        assert keys == [0, 15, 30]
+        let data = std.sys.Fs.read("a.mp4")?
+        let fd = std.sys.Fs.open("a.mp4", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let v = h264.Video.new(h264.Units.open(data, fd, false)?, h264.Options {})
+        let crew = h264.Crew.new()
+        let n: u64 = 0
+        let bytes = std.bytes.Bytes.new()
+        let r = try {
+            while v.next(crew, data)? is .Some(f) {
+                bytes.clear()
+                f.write(mut bytes)
+                crew.give_back(move f)
+                assert off(bytes, WIDTH, HEIGHT, n) < 500
+                n += 1
+            }
+        }
+        v.close(crew)
+        crew.close()
+        r?
+        assert n == COUNT
+    }
+}
+
+test "H.265 from the card is decoded by our own decoder to the same pictures" {
+    provide { Native, std.sys.MemFs, std.sys.Stdio.Null } {
+        if card(.H265) is .None { return }
+        let keys = record(Settings { codec: .H265, width: WIDTH, height: HEIGHT, gop: 15 }, COUNT, "a.mp4")?
+        assert keys == [0, 15, 30]
+        let data = std.sys.Fs.read("a.mp4")?
+        let fd = std.sys.Fs.open("a.mp4", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let v = hevc.Video.new(hevc.Units.open(data, fd, false)?, hevc.Options {})
+        let crew = hevc.Crew.new()
+        let n: u64 = 0
+        let bytes = std.bytes.Bytes.new()
+        let r = try {
+            while v.next(crew, data)? is .Some(f) {
+                bytes.clear()
+                f.write(mut bytes)
+                crew.give_back(move f)
+                assert off(bytes, WIDTH, HEIGHT, n) < 500
+                n += 1
+            }
+        }
+        v.close(crew)
+        crew.close()
+        r?
+        assert n == COUNT
+    }
+}
+
+test "a bit rate is kept, and a stop gives up the picture" {
+    provide { Native, std.sys.MemFs, std.sys.Stdio.Null } {
+        if card(.H264) is .None { return }
+        for codec in [Codec.H264, .H265] {
+            let keys = record(Settings { codec, width: 640, height: 360, bitrate: .Some(500_000), gop: 30 }, 60, "b.mp4")?
+            assert keys == [0, 30]
+            let low = std.sys.Fs.read("b.mp4")?.len()
+            let _ = record(Settings { codec, width: 640, height: 360, bitrate: .Some(8_000_000), gop: 30 }, 60, "c.mp4")?
+            let high = std.sys.Fs.read("c.mp4")?.len()
+            assert low * 2 < high
+            let e = Encoder.open(Settings { codec, width: 640, height: 360 })?
+            let stop = std.sync.Atomic.new(true)
+            let r = try {
+                let pushed = e.push(picture(640, 360, 0), stop)?
+                assert !pushed && e.pull() is .None
+                assert !e.end(stop)
+            }
+            e.close()
+            r?
+        }
+    }
+}
+
+test "a size beyond the card is refused with its limits" {
+    provide { Native, std.sys.Stdio.Null } {
+        let .Some(f) = card(.H264) else { return }
+        if f.max_width >= 16384 { return }
+        let why = why_not(Settings { width: 16384, height: 16384 })
+        assert why != ""
+    }
+}

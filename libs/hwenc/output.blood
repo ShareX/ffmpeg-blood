@@ -1,0 +1,80 @@
+/// Packets into an MP4 file.
+// FORK PATCH: #24
+namespace hwenc
+
+pub struct Output {
+    priv fd: std.os.Fd
+    priv pour: mp4.Pour = mp4.Pour.new()
+    priv packets: Vec<mp4.Packet> = []
+    priv bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The name of the file, and the one that it has until it is complete.
+    priv path: str
+    priv part: str
+}
+
+priv fn said(e: std.sys.IoError) -> Bad { Bad { why: "${e.path}: ${e.kind}" } }
+
+/// Units of time in a second, and how many a frame takes.
+priv fn ticks(rate: u64, per: u64) -> (u64, u64) {
+    let k: u64 = 1
+    while rate * k < 10000 && per * k < 1_000_000_000 { k *= 2 }
+    (rate * k, per * k)
+}
+
+/// Writes to "$path.part"; [[Output.close]] gives the file its name.
+pub fn Output.open(path: str) -> Output needs { std.sys.Fs } fails { Bad } {
+    let part = "$path.part"
+    let fd = std.sys.Fs.open(part, .ReadWriteCreateTrunc) catch { e => fail said(e) }
+    Output { fd: move fd, path: path.clone(), part: move part }
+}
+
+pub fn Output.add(mut o: Output, e: Encoder, p: Packet) needs { std.sys.Fs } fails { Bad } {
+    let (_, duration) = ticks(e.rate, e.per)
+    let time = (p.place * duration).to_i64()
+    o.packets.push(mp4.Packet { dts: time, pts: time, duration, size: p.data.len() + 4, pos: o.pour.place(), key: p.key, entry: 1 })
+    o.pour.piece.push_u32_be(p.data.len().to_u32())
+    o.pour.piece.push_bytes(p.data)
+    // What is there is final. The headers take some bytes for each picture.
+    let ready = o.pour.piece.len()
+    if o.pour.next(mut o.bytes, 65536 + 64 * o.packets.len(), ready) is .Some(at) {
+        mp4.write_whole(o.fd, at, o.bytes) catch {
+            mp4.Bad { why } => fail Bad { why: why.clone() },
+            std.sys.IoError { kind, path } => fail said(std.sys.IoError { kind, path }),
+        }
+    }
+}
+
+/// Ends the file. Without `keep`, or when it cannot be written, nothing is left of it.
+pub fn Output.close(move o: Output, e: Encoder, keep: bool) needs { std.sys.Fs } fails { Bad } {
+    let r = try { if keep && !o.packets.is_empty() { o.finish(e)? } }
+    let good = keep && !o.packets_left() && r is .Ok(_)
+    let Output { fd, path, part, .. } = move o
+    let c = try std.sys.Fs.close(move fd)
+    if !good || c is .Err(_) {
+        std.sys.Fs.remove(part) ?? ()
+        r?
+        if c is .Err(x) { fail said(x) }
+        return
+    }
+    let named = try std.sys.Fs.rename(part, path)
+    if named is .Err(x) {
+        std.sys.Fs.remove(part) ?? ()
+        fail said(x)
+    }
+}
+
+priv fn Output.packets_left(o: Output) -> bool { !o.packets.is_empty() }
+
+priv fn Output.finish(mut o: Output, e: Encoder) needs { std.sys.Fs } fails { Bad } {
+    let (scale, duration) = ticks(e.rate, e.per)
+    // The width on the screen, when pixels are not square.
+    let shown = if e.pixel_wide > 0 && e.pixel_high > 0 { e.width * e.pixel_wide / e.pixel_high } else { e.width }
+    let entry = mp4.video_entry(e.entry_name(), e.setup_box()?, e.width, e.height, e.pixel_wide, e.pixel_high)
+    let track = mp4.NewTrack { handler: mp4.VIDEO, timescale: scale, width: shown, height: e.height, entries: [move entry] }
+    let length = o.packets.len() * duration
+    let take = mp4.Take { track: 0, packets: std.mem.take(mut o.packets), edits: [mp4.Edit { length, start: 0, rate: 0x10000 }] }
+    o.pour.finish(o.fd, mp4.Movie.made([move track]), [move take], mp4.Look { timescale: scale }) catch {
+        mp4.Bad { why } => fail Bad { why: why.clone() },
+        std.sys.IoError { kind, path } => fail said(std.sys.IoError { kind, path }),
+    }
+}
