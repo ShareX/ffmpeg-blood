@@ -328,6 +328,31 @@ priv fn gave_nothing(move r: Result<Option<Image>, Bad>, crew: Crew) -> bool {
     }
 }
 
+test "a stop ends a run of units that hold no picture" {
+    provide { std.tasks.PoolTasks } {
+        // A temporal delimiter, then fifty thousand padding units of no length.
+        let d: Vec<u8> = [0x12, 0]
+        for _ in 0..50000 {
+            d.push(0x7A)
+            d.push(0)
+        }
+        let units = Units.plain(d)?
+        let crew = Crew.new(1)
+        let v = Video.new(move units, Options { threads: 1 })
+        let looks: u64 = 0
+        assert gave_nothing(try v.next_until(crew, d) {
+            looks += 1
+            looks > 20
+        }, crew)
+        assert v.units.at < d.len() / 4
+        // It goes on where it was, to the end.
+        assert gave_nothing(try v.next(crew, d), crew)
+        assert v.units.at == d.len()
+        v.close(crew)
+        crew.close()
+    }
+}
+
 test "a crew can be closed after a stop in the middle of hidden pictures" {
     provide { std.tasks.PoolTasks } {
         // The eight pictures of the tiny stream, fifty times over.
