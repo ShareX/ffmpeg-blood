@@ -13,7 +13,7 @@ dimensions and the playback rate. Use `--in` to read a file or leave it
 out to read standard input.
 
 ```sh
-blood build gif.main --release -o bbgif
+blood build gif.cli.main --release -o bbgif
 ./bbgif make --size 320x180 --fps 10 --in frames.rgb -o clip.gif
 ```
 

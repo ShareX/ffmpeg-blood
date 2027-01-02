@@ -17,7 +17,7 @@
 ## Commands
 
 ```
-blood build libs/hls -o bbhls --release
+blood build hls.cli.main -o bbhls --release
 bbhls make FILE.mp4 [--seconds 6] [--ts | --fmp4] -o DIR
 bbhls mp4 FILE.ts|PLAYLIST.m3u8 -o OUT.mp4
 bbhls probe FILE.ts [--packets]
