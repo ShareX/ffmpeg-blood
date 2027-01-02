@@ -48,7 +48,11 @@ pub fn Stream.push(mut s: Stream, samples: [f32]) -> Vec<Made> fails { Refused }
     let more = samples.len() / n
     if s.total + more > MOST_SAMPLES { fail Refused { why: "the sound is longer than $MOST_SAMPLES samples" } }
     for c in 0..n {
-        for i in 0..more { s.held[c].push(std.f32.clamp(samples[i * n + c], -4.0, 4.0) * 32768.0) }
+        for i in 0..more {
+            let x = samples[i * n + c]
+            // What is no number is silence, as in a WAV file; the search for the bits of a frame would not end with it.
+            s.held[c].push(if x.abs() <= std.f32.MAX { std.f32.clamp(x, -4.0, 4.0) * 32768.0 } else { 0.0 })
+        }
     }
     s.total += more
     let out: Vec<Made> = []
