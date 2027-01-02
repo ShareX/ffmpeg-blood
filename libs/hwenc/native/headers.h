@@ -144,7 +144,8 @@ static void h264_slice(Bits *b, int key, uint32_t frame, uint32_t order, uint32_
     if (!key) ue(b, 0);      // CABAC tables
     se(b, 0);
     ue(b, 0), se(b, 0), se(b, 0);
-    end(b);
+    // With CABAC, ones fill the byte in front of the blocks (7.3.4); some drivers put the blocks right behind these bits.
+    while (b->used) put(b, 1, 1);
 }
 
 static void profile_tier_level(Bits *b, const BbhSettings *s) {
