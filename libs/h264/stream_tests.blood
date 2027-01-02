@@ -1086,14 +1086,12 @@ test "a stop ends a run of hidden pictures, before it begins and while it goes" 
                 assert gave_nothing(try v.next_unless(crew, d, stop), crew)
                 assert v.units.at < 8
                 // Set while it runs, here after twenty looks: it ends far from the end.
-                let looks: u64 = 0
-                assert gave_nothing(try v.next_until(crew, d) {
-                    looks += 1
-                    looks > 20
-                }, crew)
+                v.looks_left = 20
+                assert gave_nothing(try v.next_unless(crew, d, std.sync.Atomic.new(false)), crew)
                 assert v.units.at > 0 && v.units.at < d.len() / 4
                 // Not set: it goes on where it was, to the end.
                 stop.store(false, .Relaxed)
+                v.looks_left = 0xFFFF_FFFF_FFFF_FFFF
                 assert gave_nothing(try v.next_unless(crew, d, stop), crew)
                 assert v.units.at == d.len()
                 // A crew can be stopped with pictures still in work.
@@ -1132,11 +1130,8 @@ test "a crew can be closed after a stop in the middle of hidden pictures" {
         scope {
             let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
             for _ in 0..3 { tasks.push_linear(fork { crew.work(d) }) }
-            let looks: u64 = 0
-            assert gave_nothing(try v.next_until(crew, d) {
-                looks += 1
-                looks > 20
-            }, crew)
+            v.looks_left = 20
+            assert gave_nothing(try v.next_unless(crew, d, std.sync.Atomic.new(false)), crew)
             crew.stop()
             tasks.drain_with { move x => x.join_ok() }
         }
