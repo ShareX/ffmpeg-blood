@@ -335,3 +335,107 @@ test "tonal allocation gives high peaks enough bits without starving dense bands
         }
     }
 }
+
+/// Builds a synthetic Opus Source with `packets` pieces pointing into a tiny input file, optionally with SILK and chained gaps.
+priv fn long_opus_source(packets: u64, silk: bool) -> (Vec<u8>, Source) {
+    // Byte 0 is padding so no real packet sits at offset 0 (which Piece.gap reserves for gaps).
+    let file: Vec<u8> = [0u8]
+    if silk { file.push_bytes(SILK_PACKET) } else { file.push_bytes(CELT_PACKET) }
+    let pkt_len = (if silk { SILK_PACKET.len() } else { CELT_PACKET.len() }).to_u32()
+    let pkt_samples: u16 = if silk { 960 } else { 480 }
+    let pieces: Vec<Piece> = Vec.with_capacity(packets)
+    let made: u64 = 0
+    for i in 0..packets {
+        if silk && i > 0 && i % 50 == 0 {
+            pieces.push(Piece { at: 0, len: 0, samples: 960, rests: true })
+            made += 960
+        } else {
+            pieces.push(Piece { at: 1, len: pkt_len, samples: pkt_samples })
+            made += pkt_samples.to_u64()
+        }
+    }
+    let link = Link {
+        setup: Setup { channels: 1, skip: 0, rate: 48000, gain: 0 },
+        first: 0, end: pieces.len(), made, skip: 0, heard: made,
+        silk, celt: true,
+    }
+    (move file, Source { kind: "test", links: [link], pieces: move pieces, packets, missing: 0, bad: 0, junk: 0, front: [] })
+}
+
+test "Job.run_unless stops before starting or mid-run without deadlocking or writing a full file" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Stdio.Null } {
+        // Parity when stop is unset, and zero bytes written when stop is already set.
+        std.sys.Fs.write("in.wav", sound(48000, 2, 48000))?
+        assert tool(["encode", "in.wav", "-o", "small.opus"]) == 0
+        let fd = std.sys.Fs.open("small.opus", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let t = Turns.new()
+        {
+            let ref_job = Job.new(read_source(fd)?, 2, .F32, 0, .None)
+            let ref_out = std.sys.Fs.open("ref.pcm", .ReadWriteCreateTrunc)?
+            defer std.sys.Fs.close_quiet(move ref_out)
+            let ref_workers: Vec<Worker> = [Worker.new(2), Worker.new(2)]
+            assert ref_job.run(t, fd, ref_out, mut ref_workers)? == 0
+        }
+        let stop = std.sync.Atomic.new(false)
+        {
+            let same_job = Job.new(read_source(fd)?, 2, .F32, 0, .None)
+            let same_out = std.sys.Fs.open("same.pcm", .ReadWriteCreateTrunc)?
+            defer std.sys.Fs.close_quiet(move same_out)
+            let same_workers: Vec<Worker> = [Worker.new(2), Worker.new(2)]
+            assert same_job.run_unless(t, fd, same_out, mut same_workers, stop)? == .Some(0)
+        }
+        assert std.sys.Fs.read("same.pcm")? == std.sys.Fs.read("ref.pcm")?
+
+        stop.store(true, .Relaxed)
+        {
+            let empty_job = Job.new(read_source(fd)?, 2, .F32, 0, .None)
+            let empty_out = std.sys.Fs.open("empty.pcm", .ReadWriteCreateTrunc)?
+            defer std.sys.Fs.close_quiet(move empty_out)
+            let empty_workers: Vec<Worker> = [Worker.new(2)]
+            assert empty_job.run_unless(t, fd, empty_out, mut empty_workers, stop)? is .None
+        }
+        assert std.sys.Fs.read("empty.pcm")?.is_empty()
+
+        // Mid-run stop on both pure CELT and SILK+chained-gap multi-block jobs with 3 workers.
+        if std.tasks.Tasks.width() >= 2 {
+            for silk in [false, true] {
+                let name = if silk { "silk" } else { "celt" }
+                let (bytes, src) = long_opus_source(20000, silk)
+                std.sys.Fs.write("$name.bin", bytes)?
+                let out_path = "$name.pcm"
+                let cut = Cut { block: 48000, warm: 4800 }
+                let job = Job.new(move src, 1, .S16, 0, .Some(cut))
+                let full_bytes = job.total * 2
+                let res: Option<u64> = .Some(0)
+                let err = ""
+                {
+                    let in_fd = std.sys.Fs.open("$name.bin", .Read)?
+                    defer std.sys.Fs.close_quiet(move in_fd)
+                    let out_fd = std.sys.Fs.open(out_path, .ReadWriteCreateTrunc)?
+                    defer std.sys.Fs.close_quiet(move out_fd)
+                    let workers: Vec<Worker> = [Worker.new(1), Worker.new(1), Worker.new(1)]
+                    let mid = std.sync.Atomic.new(false)
+                    let done = std.sync.Atomic.new(false)
+                    scope {
+                        let watcher = fork {
+                            while !done.load(.Relaxed) {
+                                let sz = match (try std.sys.Fs.stat(out_path)) { .Ok(s) => s.len, .Err(_) => 0u64 }
+                                if sz > 0 {
+                                    mid.store(true, .Relaxed)
+                                    break
+                                }
+                            }
+                        }
+                        try { res = job.run_unless(t, in_fd, out_fd, mut workers, mid)? } catch { Bad { why } => { err = why.clone() } }
+                        done.store(true, .Relaxed)
+                        watcher.join_ok()
+                    }
+                }
+                assert err == ""
+                assert res is .None
+                assert std.sys.Fs.read(out_path)?.len() < full_bytes
+            }
+        }
+    }
+}

@@ -413,3 +413,153 @@ pub fn Job.run(j: Job, t: Turns, input: std.os.Fd, output: std.os.Fd, mut worker
     if fault is .Some(why) { fail Bad { why: why.clone() } }
     bad
 }
+
+/// Like [[Worker.write]], stopping between chunks when `stop` is set.
+/// FORK PATCH: #16
+priv fn Worker.write_unless(mut w: Worker, j: Job, output: std.os.Fd, mut pen: Pen, all: bool, stop: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { Bad } {
+    let frame = j.outs * j.form.bytes()
+    let done: u64 = 0
+    while done < w.sheet.made {
+        if stop.load(.Relaxed) { return }
+        let n = std.num.min(w.sheet.made - done, WRITE / frame)
+        let from = std.num.max(pen.at, pen.low)
+        let to = std.num.min(pen.at + n, pen.high)
+        if from < to { w.push(j, pen.gain, done + from - pen.at, done + to - pen.at) }
+        pen.at += n
+        done += n
+        if w.made.len() >= WRITE || (all && done == w.sheet.made && w.made.len() > 0) {
+            if stop.load(.Relaxed) { return }
+            if !write_all_at(output, pen.out + (pen.place - pen.low) * frame, w.made.view_of()) { fail Bad { why: "cannot write the output" } }
+            pen.place += w.made.len() / frame
+            w.made.clear()
+        }
+    }
+}
+
+/// Like [[Worker.scan_block]], stopping between packets when `stop` is set.
+/// FORK PATCH: #16
+priv fn Worker.scan_block_unless(mut w: Worker, j: Job, t: Turns, input: std.os.Fd, output: std.os.Fd, b: Block, mut pen: Pen, stop: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { Bad } {
+    if stop.load(.Relaxed) { return }
+    let link = j.source.links[b.link]
+    let last = j.source.pieces[b.end - 1]
+    let end = last.at + last.len.to_u64()
+    w.sheet.clear()
+    let i = b.first
+    if !b.chained {
+        w.scan.reset()
+        if b.prior < b.warm {
+            if stop.load(.Relaxed) { return }
+            let _ = w.read(j, t, input, b.prior, 0, link.end, true)?
+        }
+        i = b.warm
+    }
+    while i < b.first {
+        if stop.load(.Relaxed) { return }
+        w.sheet.clear()
+        i = w.read(j, t, input, i, end, link.end, true)?
+    }
+    w.sheet.clear()
+    while i < b.end {
+        if stop.load(.Relaxed) { return }
+        i = w.read(j, t, input, i, end, link.end, false)?
+        if !link.silk {
+            if stop.load(.Relaxed) { return }
+            w.sheet.mix(t, j.outs)
+            w.write_unless(j, output, mut pen, i >= b.end, stop)?
+            w.sheet.clear()
+        }
+    }
+}
+
+/// Like [[Worker.run]], stopping early when `stop` is set while still forwarding ordered channel state so sibling workers never wait for ever.
+/// FORK PATCH: #16
+priv fn Worker.run_unless(mut w: Worker, j: Job, t: Turns, input: std.os.Fd, output: std.os.Fd, k: u64, scans: Vec<std.sync.Channel<Vec<Scan>>>, voices: Vec<std.sync.Channel<Voices>>, blend: Vec<std.sync.Channel<Blend>>, stop: std.sync.Atomic<bool>) needs { std.sys.Fs } {
+    let b = j.blocks[k]
+    let link = j.source.links[b.link]
+    let pen = Pen {
+        gain: std.f64.exp(link.setup.gain.to_f64() * 0.0004497236509753996).to_f32(), at: b.at, place: std.num.max(b.at, link.skip), low: link.skip, high: link.skip + link.heard,
+        out: j.out_at + j.starts[b.link] * j.outs * j.form.bytes(),
+    }
+    w.made.clear()
+    if b.chained {
+        let .Ok(got) = try scans[k].recv() else { return }
+        std.mem.swap(mut got[0], mut w.scan)
+    }
+    if w.fault is .None && !stop.load(.Relaxed) {
+        try { w.scan_block_unless(j, t, input, output, b, mut pen, stop)? } catch { Bad { why } => { w.fault = .Some(why) } }
+    }
+    if k + 1 < j.blocks.len() && j.blocks[k + 1].chained {
+        // In any case, so that no thread waits for ever.
+        let mine: Vec<Scan> = [Scan.new(j.outs)]
+        std.mem.swap(mut mine[0], mut w.scan)
+        let _ = scans[k + 1].send(move mine)
+    }
+    if !link.silk { return }
+    let halted = w.fault is .Some(_) || stop.load(.Relaxed)
+    if halted { w.sheet.clear() }
+    // The state is handed on in any case, so that no thread waits for ever.
+    let here = b.turn % voices.len()
+    let next = (b.turn + 1) % voices.len()
+    let .Ok(v) = try voices[here].recv() else { return }
+    if !halted {
+        if b.first == link.first { v = Voices.new() }
+        v.run(mut w.sheet)
+    }
+    let _ = voices[next].send(move v)
+    let .Ok(m) = try blend[here].recv() else { return }
+    if !halted {
+        if b.first == link.first { m = Blend {} }
+        m.run(j.outs, mut w.sheet)
+    }
+    let _ = blend[next].send(m)
+    if halted || stop.load(.Relaxed) { return }
+    w.sheet.mix(t, j.outs)
+    try { w.write_unless(j, output, mut pen, true, stop)? } catch { Bad { why } => { w.fault = .Some(why) } }
+}
+
+/// Like [[Job.run]], but stops between packets and chunks soon after `stop` is set.
+/// Returns `.Some(bad)` when decoding completed, or `.None` when `stop` ended it early (leaving any already-written bytes in `output`).
+/// FORK PATCH: #16
+pub fn Job.run_unless(j: Job, t: Turns, input: std.os.Fd, output: std.os.Fd, mut workers: Vec<Worker>, stop: std.sync.Atomic<bool>) -> Option<u64> needs { std.sys.Fs, std.tasks.Tasks } fails { Bad } {
+    if stop.load(.Relaxed) { return .None }
+    let next = std.sync.Atomic.new(0u64)
+    let stopped = std.sync.Atomic.new(false)
+    // Each thread has one block at a time, so no two of them wait at the same place.
+    let voices = std.Vec.new_linear<std.sync.Channel<Voices>>()
+    let scans = std.Vec.new_linear<std.sync.Channel<Vec<Scan>>>()
+    for _ in 0..j.blocks.len() { scans.push_linear(std.sync.Channel.unbounded()) }
+    let blend = std.Vec.new_linear<std.sync.Channel<Blend>>()
+    for _ in 0..workers.len() + 1 {
+        voices.push_linear(std.sync.Channel.unbounded())
+        blend.push_linear(std.sync.Channel.unbounded())
+    }
+    let _ = voices[0].send(Voices.new())
+    let _ = blend[0].send(Blend {})
+    std.tasks.par_for_chunks_mut(mut workers, 1) { _, w =>
+        loop {
+            if stop.load(.Relaxed) {
+                stopped.store(true, .Relaxed)
+                break
+            }
+            let k = next.fetch_add(1, .Relaxed)
+            if k >= j.blocks.len() { break }
+            w[0].run_unless(j, t, input, output, k, scans, voices, blend, stop)
+            if stop.load(.Relaxed) {
+                stopped.store(true, .Relaxed)
+                break
+            }
+        }
+    }
+    std.Vec.drain_with(move scans) { move c => std.sync.Channel.release(move c) }
+    std.Vec.drain_with(move voices) { move c => std.sync.Channel.release(move c) }
+    std.Vec.drain_with(move blend) { move c => std.sync.Channel.release(move c) }
+    if stopped.load(.Relaxed) || stop.load(.Relaxed) { return .None }
+    let bad: u64 = 0
+    let fault: Option<str> = .None
+    for w in workers {
+        if w.fault is .Some(why) { fault = .Some(why.clone()) }
+        bad += w.bad
+    }
+    if fault is .Some(why) { fail Bad { why: why.clone() } }
+    .Some(bad)
+}
