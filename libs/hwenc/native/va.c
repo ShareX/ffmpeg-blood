@@ -512,10 +512,8 @@ int32_t bbh_send(uint64_t handle, const uint8_t *picture, size_t size) {
     VAStatus r = va.vaBeginPicture(d, e->context, e->surfaces[0]);
     if (r != VA_STATUS_SUCCESS) return failed(e, "starting a picture", r);
     r = va.vaRenderPicture(d, e->context, e->buffers, e->buffer_count);
-    if (r != VA_STATUS_SUCCESS) {
-        va.vaEndPicture(d, e->context);
-        return failed(e, "handing over a picture", r);
-    }
+    // The picture is not ended: without all its parts, Mesa's driver crashes there. The encoder takes no more, and closing lets go of it.
+    if (r != VA_STATUS_SUCCESS) return failed(e, "handing over a picture", r);
     r = va.vaEndPicture(d, e->context);
     if (r != VA_STATUS_SUCCESS) return failed(e, "encoding a picture", r);
     e->busy = 1;
