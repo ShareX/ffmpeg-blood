@@ -20,5 +20,6 @@ Package {
         Dep { name: "vp8", caps: [.Fs, .Stdio, .Env, .Scheduler] }
         Dep { name: "mp3", caps: [.Fs, .Stdio, .Env, .Scheduler] }
         Dep { name: "vorbis", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+        Dep { name: "ac3", caps: [.Fs, .Stdio, .Env, .Scheduler] }
     ]
 }

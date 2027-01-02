@@ -1,0 +1,23 @@
+namespace trial
+
+/// AC-3 and E-AC-3 in a plain stream, MP4 or Matroska, to 16 bit samples with the channels of the file.
+pub fn ac3_raw(input: std.os.Fd, output: std.os.Fd, most: u64, stop: std.sync.Atomic<bool>) -> Option<Sound> needs { std.sys.Fs, std.tasks.Tasks } fails { ac3.Bad, std.sys.IoError } {
+    let source = ac3.read_source(input)?
+    let keys = ac3.Keys.new()
+    let facts = ac3.look(source, input, keys)?
+    let wish = ac3.Wish {}
+    let rate = source.rate
+    let j = ac3.Job.new(move source, wish, ac3.layout_for(wish, facts.speakers), .S16)
+    let s = Sound { rate, channels: j.to.speakers.len(), samples: j.total }
+    if s.samples > most { fail ac3.Bad { why: "the sound is too long" } }
+    let workers: Vec<ac3.Worker> = []
+    for _ in 0..std.tasks.Tasks.width() { workers.push(ac3.Worker.new(s.channels)) }
+    if !j.run_unless(keys, input, output, mut workers, stop)? { return .None }
+    .Some(s)
+}
+
+
+/// A tiny file made with ffmpeg from its test source, a 440 Hz tone, for the tests.
+priv const AC3: str = "0b776bf108402f842b41c77aaf5e1be7ef9f3e32fec4c1a57e77f7b02ac5f987dd4d87fc37e1a21034fb77ba8c5323716d06cbc6af3d4428b23765c76b39a425ac7b03148d5c04ceafcb3cc72d330a75da26937df41fc918db7d130b31db4892cdf587a7e5686a4e9785a1ed80a7f88c76f99476bb9c563ba045fca8357db024feb424beb8147fc0243ebd1428c93c7f223f84e9f3e7d0dabdaeeb53d86f9eef7e96952acb75bf44e61a17e361567b5c01db1a1bd174c0efa91012ac10b3588040761c1f5b5cde70493d790dd0952401d193dc76cd2cf69320128b9084d6201f7657f45af91f98d137f957f965b10091e1394d7190c60ce3bba34c66b520be6f0b7730f908402f8429424d13c7f244852f9f3a4d09f3d86fb3a54badf52a6a6952ab5d552769613a7cba9427b10cbfb9d0417e0fa00b7166a2b08e6029c34928576a957104709ce06a5903e85f5755929d403b29845d8e0b62dd5854cafcd571e9c5cce32063acaac36b3091da8970c52269100d4db04eb1f5a9e696f24cfe4e86b40c7a35b106d852066aed8980c89f53e0fdd401137e7e8671f48491840b50af0294d061cd024899c52d45ba695f948ad222bea900dcc56a6e83a8a9ed0b57f9e936e36337356ce56d315360d506feace27643f4eb4038e68cbc96351d7c50cab7fb9272e139e6c2115409797759d62dea1aa65ec5744000000000000088ed0b77b92708402f8429424d13c7f2c537e4693e7d0d0bdad6e93d7f49eec4c96952a6421be7ee6141ad0df567b0ccbfb9d043e135a112090923c8771a2b3df933d78373456d5eae18ab81525652d5a0f4dc9a4033c91b19f9e84e997977d2f82622c9d5dab68ccd2cc70147003da7cb9922204ab6500f419be7a6f510a7a032e3df8ca8fccf7bd4974ad5123425c54023a56abbb1de803400fa8ae079cc518083c1afc09eedb46e5e0c19c25ab48b956d3816e9436c5a0ad84900c4832762d097b46064e8abd9faaef786696d734a7d72c895cd01c02dd172b18d1d4001566b80b7942460c90bac80faaa073df2e53d265cacced6b21a3d9076dd5663a3005d2b0b77ecfc08402f842b4189fcb90dfbe7d5df3e32febac008807f0dfc7e170486906af1e04c05813fcbf4f87f81506887f78f7ee196597b8c24b185e5add220f3c0b3d70846d575080eeac82eeae873eb5a2a350e925c82f554dd9341c9dd870dfbe7ef9f3e030acae2fed276e89afe0a099851af1f3dd3ac48f1b1005f5b42f7385aea458b2d0f7cb79cd3146ea23f3a91e50a4a35bd60637021cacfff44b3025a15bfb1bb404a8400c15cbf3ed301c92d7f360a151f7f2e6715599f2aa61dd7aea6c51613cea2e41e11ce9d143fe757cf9f3e7cf9f3e7cf9f3e7cf9f3e7cf9f3e7cf9f3e7cf9f3e7cf9f3e7cf9f3e7cf800324a0006494000c9280019240636"
+
+pub fn ac3_sample() -> Vec<u8> { from_hex(AC3) }

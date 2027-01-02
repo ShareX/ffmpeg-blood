@@ -174,11 +174,17 @@ priv fn Worker.run(mut w: Worker, k: Keys, j: Job, input: std.os.Fd, output: std
 
 /// Decodes everything.
 pub fn Job.run(j: Job, k: Keys, input: std.os.Fd, output: std.os.Fd, mut workers: Vec<Worker>) needs { std.sys.Fs, std.tasks.Tasks } fails { Bad } {
+    let _ = j.run_unless(k, input, output, mut workers, std.sync.Atomic.new(false))?
+}
+
+/// Like [[Job.run]], but stops between stretches of 64 units soon after `stop` is set. Returns false when it stopped early; what was written stays in `output`.
+/// FORK PATCH: #20
+pub fn Job.run_unless(j: Job, k: Keys, input: std.os.Fd, output: std.os.Fd, mut workers: Vec<Worker>, stop: std.sync.Atomic<bool>) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { Bad } {
     let next = std.sync.Atomic.new(0u64)
     std.tasks.par_for_chunks_mut(mut workers, 1) { _, w =>
         loop {
             let n = next.fetch_add(1, .Relaxed)
-            if n >= j.starts.len() { break }
+            if n >= j.starts.len() || stop.load(.Relaxed) { break }
             if !w[0].run(k, j, input, output, n) {
                 w[0].fault = true
                 next.store(j.starts.len(), .Relaxed)
@@ -187,4 +193,5 @@ pub fn Job.run(j: Job, k: Keys, input: std.os.Fd, output: std.os.Fd, mut workers
         }
     }
     for w in workers { if w.fault { fail Bad { why: "cannot read the input or write the output" } } }
+    !stop.load(.Relaxed)
 }
