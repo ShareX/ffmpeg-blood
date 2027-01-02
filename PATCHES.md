@@ -38,7 +38,7 @@ Check this list against the branch: `git log --no-merges b8498d2..sharex`. It al
 | 21 | `libs/flac` | `unpack` could not be cancelled, and with no length in the file a few bytes could ask for any amount of sound on disk. `unpack_unless` takes a stop flag and the most samples that are allowed | Issues are off on the fork | `e57dec1` | Not offered: new function |
 | 22 | `package.blood` of `ac3`, `vorbis` | Edges to `loud` and `resample` did not allow `.Scheduler`, so a project that fetches `ac3` or `vorbis` failed its check | Issues are off on the fork | `c26a188` | [alecharmon/smear#104](https://github.com/alecharmon/smear/pull/104), open |
 | 23 | programs in `libs/{ac3,vorbis,flac}` | As patch 6, for the libraries that a converter still needs: a plain `blood check` of a project that fetches them refused their command and fuzzer | Issues are off on the fork | `ba5525a` | [alecharmon/smear#104](https://github.com/alecharmon/smear/pull/104), open |
-| 24 | `libs/hwenc` (new), `.github`, `workspace.blood` | New feature: H.264 and H.265 on the graphics card. VA-API on Linux; Windows and macOS answer none for now | Not a bug | `7fcfe74` | Not offered (new feature) |
+| 24 | `libs/hwenc` (new), `.github`, `workspace.blood` | New feature: H.264 and H.265 on the graphics card. VA-API on Linux; Windows and macOS answer none for now | Not a bug | `7fcfe74`, `e2279ac`, `6fe510f`, `68a6370`, `46b2d72`, `b526022` | Not offered (new feature) |
 
 `libs/trial` (`671d02e`, `981fae0`) is ours alone: one complete call of each encoder, and the calls of a file converter for video and sound, with tests.
 
