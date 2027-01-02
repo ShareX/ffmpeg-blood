@@ -334,7 +334,7 @@ test "animation: pictures handed in one at a time give the bytes of animate, als
                 let step = i - i / 3
                 for y in 0..30u64 { for x in 0..40u64 { for c in 0..3u64 { px.push((if x >= step && x < step + 7 && y < 9 { 200 } else { x * 3 + y + c * 60 } & 255).to_u8()) } } }
             }
-            let (one, two) = ("webp-whole-${std.perf.now_ns()}.webp", "/tmp/webp-pushed-${std.perf.now_ns()}.webp")
+            let (one, two) = ("webp-whole-${std.perf.now_ns()}.webp", "webp-pushed-${std.perf.now_ns()}.webp")
             let _ = animate(q, one, false, px.view_of(), (10, 1), 0, 2)?
             let fd = std.sys.Fs.open(two, .ReadWriteCreateTrunc)?
             let made: Result<u64, Bad> = try { .Ok(push_all(Animation.new(q, (10, 1), 0)?, px.clone(), q.size(), fd)?) } catch { Bad { why } => .Err(Bad { why }) }
