@@ -1,0 +1,143 @@
+/// The decoder as others use it, in the shape of the other video decoders of this repository:
+///
+///     let crew = vp8.Crew.new()
+///     let v = vp8.Video.new(move packets, vp8.Options {})
+///     while v.next(crew, data)? is .Some(f) {
+///         ... f.write(mut out) ...
+///         crew.give_back(move f)
+///     }
+///     crew.stop()
+///     v.close(crew)
+///     crew.close()
+///
+/// vp8.cli shows it in full.
+namespace vp8
+
+pub struct Options {
+    /// For the shape that the other decoders have. VP8 is decoded by the thread that asks for the pictures, whatever this says.
+    pub threads: u64 = 1
+}
+
+@derive(Copy)
+pub struct Shape { pub width: u64, pub height: u64, pub depth: u64 }
+
+/// The colours that the video names.
+@derive(Copy)
+pub struct Look {
+    /// The matrix by the numbers of H.273: 5 is BT.601.
+    pub matrix: Option<u64> = .None
+    pub full: Option<bool> = .None
+}
+
+/// A picture to show; [[Frame.write]] gives its samples. It should go back with [[Crew.give_back]].
+pub struct Frame {
+    priv samples: std.bytes.Bytes
+    pub shape: Shape
+    /// When it is shown, in units of [[Video.timescale]].
+    pub time: Option<i64>
+    pub look: Look
+}
+
+/// Holds the memory of pictures that came back.
+pub struct Crew { priv spare: std.sync.Mutex<Vec<std.bytes.Bytes>> }
+
+pub struct Video {
+    pub packets: Packets
+    priv packet: u64 = 0
+    priv decoder: Decoder = Decoder {}
+    /// What is wrong with the stream; nothing after it is decoded.
+    priv trouble: Option<str> = .None
+}
+
+pub fn Crew.new() -> Crew { Crew { spare: std.sync.Mutex.new([]) } }
+
+/// Nothing to do: see [[Options.threads]].
+pub fn Crew.work(c: Crew, data: [u8]) {}
+
+/// Nothing to end: see [[Options.threads]].
+pub fn Crew.stop(c: Crew) {}
+
+pub fn Crew.give_back(c: Crew, move f: Frame) {
+    let Frame { samples, .. } = move f
+    samples.clear()
+    c.spare.with { mut l => if l.len() < 8 { l.push(move samples) } }
+}
+
+pub fn Crew.close(move c: Crew) {
+    let Crew { spare } = move c
+    let _ = std.sync.Mutex.into_inner(move spare)
+}
+
+pub fn Video.new(move packets: Packets, o: Options) -> Video { Video { packets: move packets } }
+
+pub fn Video.close(move v: Video, c: Crew) {}
+
+/// How many units of time a second has, when the file says so.
+pub fn Video.timescale(v: Video) -> Option<u64> { v.packets.timescale }
+
+/// The next picture in the order of showing. `data` is the whole file, the same in every call.
+pub fn Video.next(mut v: Video, c: Crew, data: [u8]) -> Option<Frame> fails { Bad } {
+    v.next_unless(c, data, std.sync.Atomic.new(false))?
+}
+
+/// Like [[Video.next]], but it also gives none soon after `stop` is set: it looks at `stop` before every frame, so that frames that are
+/// never shown do not keep it busy. None is then not the end of the video, which `stop` tells apart.
+pub fn Video.next_unless(mut v: Video, c: Crew, data: [u8], stop: std.sync.Atomic<bool>) -> Option<Frame> fails { Bad } {
+    if v.trouble is .Some(why) { fail Bad { why: why.clone() } }
+    while v.packet < v.packets.list.len() {
+        if stop.load(.Relaxed) { return .None }
+        let p = v.packets.list[v.packet]
+        v.packet += 1
+        if p.anew { v.decoder.forget() }
+        // An empty packet is a picture that was left out.
+        if p.len == 0 { continue }
+        if p.from > data.len() || p.len > data.len() - p.from { v.fail("the file ends inside a picture")? }
+        let shown: Option<u64> = .None
+        match try v.decoder.decode(data[p.from..p.from + p.len]) {
+            .Ok(x) => { shown = x }
+            .Err(Bad { why }) => v.fail(why)?
+        }
+        let .Some(at) = shown else { continue }
+        if p.hidden { continue }
+        let spare = c.spare.with { mut l => (try l.pop()).ok() }
+        let samples = if move spare is .Some(b) { move b } else { std.bytes.Bytes.new() }
+        v.decoder.write(at, mut samples)
+        let look = Look { matrix: if v.decoder.colour_space == 0 { .Some(5) } else { .None }, full: .Some(false) }
+        return .Some(Frame { samples: move samples, shape: Shape { width: v.decoder.width(), height: v.decoder.height(), depth: 8 }, time: p.time, look })
+    }
+    .None
+}
+
+priv fn Video.fail(mut v: Video, why: str) fails { Bad } {
+    let told = "picture ${v.packet - 1} is damaged or not supported: $why"
+    v.trouble = .Some(told.clone())
+    fail Bad { why: move told }
+}
+
+/// Appends the picture to `out`: luma, Cb and Cr one after the other, without gaps.
+pub fn Frame.write(f: Frame, mut out: std.bytes.Bytes) { out.push_bytes(f.samples.view_of()) }
+
+/// How many pieces [[Frame.with_piece]] gives: the three planes.
+pub fn Frame.pieces(f: Frame) -> u64 { 3 }
+
+/// The rows of a picture always lie in memory without gaps.
+pub fn Frame.whole_rows(f: Frame) -> bool { true }
+
+priv fn Frame.range(f: Frame, i: u64) -> (u64, u64) {
+    let luma = f.shape.width * f.shape.height
+    let chroma = ((f.shape.width + 1) / 2) * ((f.shape.height + 1) / 2)
+    let from = if i == 0 { 0 } else { luma + (i - 1) * chroma }
+    (from, from + (if i == 0 { luma } else { chroma }))
+}
+
+/// Calls `each` with plane `i`.
+pub fn Frame.with_piece(f: Frame, i: u64, each: [u8] -> ()) {
+    let (from, to) = f.range(i)
+    each(f.samples.view_of()[from..to])
+}
+
+/// Lets `each` write plane `i`.
+pub fn Frame.look_at(f: Frame, i: u64, each: [u8] -> Result<(), std.sys.IoError>) -> Result<(), std.sys.IoError> {
+    let (from, to) = f.range(i)
+    each(f.samples.view_of()[from..to])
+}

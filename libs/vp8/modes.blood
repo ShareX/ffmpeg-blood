@@ -1,0 +1,237 @@
+/// What each macroblock says about itself in the first partition (RFC 6386, sections 10, 11, 16 and 17).
+namespace vp8
+
+/// Modes of whole macroblocks: DC, TM, V and H are numbered as `webp` does it.
+pub const B_PRED: u8 = 4
+pub const NEAREST: u8 = 5
+pub const NEAR: u8 = 6
+pub const ZERO: u8 = 7
+pub const NEW: u8 = 8
+pub const SPLIT: u8 = 9
+
+/// A motion vector in quarters of a luma sample, which are eighths of a chroma sample.
+@derive(Copy, Eq)
+pub struct Vector { x: i32 = 0, y: i32 = 0 }
+
+fn Vector.still(v: Vector) -> bool { v.x == 0 && v.y == 0 }
+
+/// What later macroblocks ask of an earlier one.
+@derive(Copy)
+pub struct Near {
+    /// The frame it predicts from; 0 for intra, and outside the picture.
+    from: u8 = 0
+    split: bool = false
+    /// The vector of the macroblock, which is that of its last block.
+    v: Vector = Vector {}
+    /// The vectors of its lowest and of its rightmost blocks.
+    below: [Vector; 4] = [Vector {}; 4]
+    right: [Vector; 4] = [Vector {}; 4]
+}
+
+/// One macroblock.
+@derive(Copy)
+pub struct Block {
+    segment: u8 = 0
+    empty: bool = false
+    from: u8 = 0
+    mode: u8 = 0
+    chroma: u8 = 0
+    /// The modes of the blocks of 4x4 when the mode is [[B_PRED]].
+    small: [u8; 16] = [0; 16]
+    /// The vectors of the sixteen blocks of luma.
+    vectors: [Vector; 16] = [Vector {}; 16]
+}
+
+/// A tree of section 8.1 for the ten modes of blocks of 4x4, with the probabilities at `at`.
+@inline(always)
+priv fn small_mode(mut b: webp.Bools, d: [u8], p: [u8], at: u64) -> u8 {
+    if !b.bit(d, p[at]) { return 0 }
+    if !b.bit(d, p[at + 1]) { return 1 }
+    if !b.bit(d, p[at + 2]) { return 2 }
+    if !b.bit(d, p[at + 3]) {
+        if !b.bit(d, p[at + 4]) { return 3 }
+        return if b.bit(d, p[at + 5]) { 6 } else { 5 }
+    }
+    if !b.bit(d, p[at + 6]) { return 4 }
+    if !b.bit(d, p[at + 7]) { return 7 }
+    if b.bit(d, p[at + 8]) { 9 } else { 8 }
+}
+
+priv fn chroma_mode(mut b: webp.Bools, d: [u8], p: [u8; 3]) -> u8 {
+    if !b.bit(d, p[0]) { webp.DC } else if !b.bit(d, p[1]) { webp.VE } else if b.bit(d, p[2]) { webp.TM } else { webp.HE }
+}
+
+pub fn read_segment(h: Header, mut b: webp.Bools, d: [u8]) -> u8 {
+    if b.bit(d, h.segment_probs[0]) { if b.bit(d, h.segment_probs[2]) { 3 } else { 2 } } else { if b.bit(d, h.segment_probs[1]) { 1 } else { 0 } }
+}
+
+/// The modes of an intra macroblock of a key frame. `above` are the modes of the four blocks above, `left` those on the left.
+pub fn read_key_modes(mut k: Block, mut b: webp.Bools, d: [u8], mut above: [u8], mut left: [u8; 4]) {
+    if !b.bit(d, 145) {
+        k.mode = B_PRED
+        for i in 0..16u64 {
+            let (x, y) = (i & 3, i >> 2)
+            let m = small_mode(mut b, d, webp.MODE_PROBS, above[x].to_u64() * 90 + left[y].to_u64() * 9)
+            above[x] = m
+            left[y] = m
+            k.small[i] = m
+        }
+    } else {
+        k.mode = if b.bit(d, 156) { if b.bit(d, 128) { webp.TM } else { webp.HE } } else { if b.bit(d, 163) { webp.VE } else { webp.DC } }
+        for i in 0..4u64 {
+            above[i] = k.mode
+            left[i] = k.mode
+        }
+    }
+    k.chroma = chroma_mode(mut b, d, [142, 114, 183])
+}
+
+/// The modes of an intra macroblock between key frames.
+pub fn read_intra_modes(mut k: Block, p: Probs, mut b: webp.Bools, d: [u8]) {
+    k.mode = if !b.bit(d, p.y_mode[0]) { webp.DC } else if !b.bit(d, p.y_mode[1]) {
+        if b.bit(d, p.y_mode[2]) { webp.HE } else { webp.VE }
+    } else if b.bit(d, p.y_mode[3]) { B_PRED } else { webp.TM }
+    if k.mode == B_PRED { for i in 0..16u64 { k.small[i] = small_mode(mut b, d, B_MODE_PROBS, 0) } }
+    k.chroma = chroma_mode(mut b, d, p.uv_mode)
+}
+
+/// Section 17.1: one component of a vector.
+priv fn component(mut b: webp.Bools, d: [u8], p: [u8; 19]) -> i32 {
+    let size: i32 = 0
+    if b.bit(d, p[0]) {
+        for i in 0..3u64 { if b.bit(d, p[9 + i]) { size |= 1i32 << i.to_i32() } }
+        let i: u64 = 9
+        while i > 3 {
+            if b.bit(d, p[9 + i]) { size |= 1i32 << i.to_i32() }
+            i -= 1
+        }
+        // A long one is at least 8, so below 16 this bit is known.
+        if size & 0xfff0 == 0 || b.bit(d, p[12]) { size += 8 }
+    } else {
+        let high = b.bit(d, p[2])
+        let middle = b.bit(d, p[if high { 6 } else { 3 }])
+        let low = b.bit(d, p[if high { if middle { 8 } else { 7 } } else { if middle { 5 } else { 4 } }])
+        size = (if high { 4 } else { 0 }) + (if middle { 2 } else { 0 }) + (if low { 1 } else { 0 })
+    }
+    if size != 0 && b.bit(d, p[1]) { 0 - size } else { size }
+}
+
+priv fn read_vector(p: Probs, base: Vector, mut b: webp.Bools, d: [u8]) -> Vector {
+    let y = component(mut b, d, p.vectors[0])
+    let x = component(mut b, d, p.vectors[1])
+    Vector { x: base.x + x, y: base.y + y }
+}
+
+/// How far a predicted vector may point outside the picture, in quarters of a sample.
+priv const MARGIN: i32 = 64
+
+/// The place of the macroblock, to keep predicted vectors near the picture.
+@derive(Copy)
+pub struct Bounds { left: i32, right: i32, top: i32, bottom: i32 }
+
+pub fn Bounds.of(mx: u64, my: u64, across: u64, down: u64) -> Bounds {
+    Bounds {
+        left: 0 - (mx.to_i64() * 64).to_i32(), right: ((across - 1 - mx).to_i64() * 64).to_i32(),
+        top: 0 - (my.to_i64() * 64).to_i32(), bottom: ((down - 1 - my).to_i64() * 64).to_i32(),
+    }
+}
+
+priv fn Bounds.hold(x: Bounds, v: Vector) -> Vector {
+    Vector { x: std.num.clamp(v.x, x.left - MARGIN, x.right + MARGIN), y: std.num.clamp(v.y, x.top - MARGIN, x.bottom + MARGIN) }
+}
+
+/// The vectors of the neighbours, weighed (section 16.3).
+priv struct Census { best: Vector, nearest: Vector, near: Vector, weights: [u64; 4] }
+
+priv fn census(above: Near, left: Near, corner: Near, h: Header, from: u8) -> Census {
+    let found: [Vector; 4] = [Vector {}; 4]
+    let weights: [u64; 4] = [0; 4]
+    let back = [false, false, h.golden_back, h.altref_back]
+    let n: u64 = 0
+    let all = [above, left, corner]
+    for i in 0..3u64 {
+        let o = all[i]
+        if o.from == 0 { continue }
+        let weight: u64 = if i < 2 { 2 } else { 1 }
+        if o.v.still() {
+            weights[0] += weight
+            continue
+        }
+        let v = o.v
+        if back[(o.from & 3).to_u64()] != back[(from & 3).to_u64()] { v = Vector { x: 0 - v.x, y: 0 - v.y } }
+        // The first one always gets a place of its own.
+        if n == 0 || !(v == found[n]) {
+            n += 1
+            found[n] = v
+            weights[n] += weight
+        } else {
+            weights[n] += weight
+        }
+    }
+    if weights[3] > 0 && found[3] == found[1] { weights[1] += 1 }
+    weights[3] = (if above.split { 2 } else { 0 }) + (if left.split { 2 } else { 0 }) + (if corner.split { 1 } else { 0 })
+    if weights[2] > weights[1] {
+        let w = weights[1]
+        weights[1] = weights[2]
+        weights[2] = w
+        let v = found[1]
+        found[1] = found[2]
+        found[2] = v
+    }
+    let best = if weights[1] >= weights[0] { found[1] } else { found[0] }
+    Census { best, nearest: found[1], near: found[2], weights }
+}
+
+/// Section 16.4: how the vectors on the left and above compare.
+priv fn context_of(left: Vector, above: Vector) -> u64 {
+    if left == above { return if left.still() { 4 } else { 3 } }
+    if above.still() { return 2 }
+    if left.still() { 1 } else { 0 }
+}
+
+/// The vectors of a split macroblock.
+priv fn read_split(mut k: Block, above: Near, left: Near, best: Vector, p: Probs, mut b: webp.Bools, d: [u8]) {
+    let (kind, count) = if !b.bit(d, SPLIT_PROBS[0]) { (3u64, 16u64) } else if !b.bit(d, SPLIT_PROBS[1]) { (2u64, 4u64) } else if !b.bit(d, SPLIT_PROBS[2]) { (0u64, 2u64) } else { (1u64, 2u64) }
+    for part in 0..count {
+        let first: u64 = 0
+        while PARTS[kind][first].to_u64() != part { first += 1 }
+        let l = if first & 3 > 0 { k.vectors[first - 1] } else { left.right[(first >> 2) & 3] }
+        let a = if first >= 4 { k.vectors[first - 4] } else { above.below[first & 3] }
+        let probs = PART_MODE_PROBS[context_of(l, a)]
+        let v = if !b.bit(d, probs[0]) { l } else if !b.bit(d, probs[1]) { a } else if !b.bit(d, probs[2]) { Vector {} } else { read_vector(p, best, mut b, d) }
+        for i in first..16u64 { if PARTS[kind][i].to_u64() == part { k.vectors[i] = v } }
+    }
+}
+
+/// The mode and vectors of a macroblock that predicts from an earlier frame.
+pub fn read_inter_modes(mut k: Block, h: Header, p: Probs, above: Near, left: Near, corner: Near, at: Bounds, mut b: webp.Bools, d: [u8]) {
+    k.from = if !b.bit(d, h.last_prob) { LAST } else if b.bit(d, h.golden_prob) { ALTREF } else { GOLDEN }
+    let c = census(above, left, corner, h, k.from)
+    let v = Vector {}
+    if !b.bit(d, MODE_CONTEXTS[c.weights[0]][0]) {
+        k.mode = ZERO
+    } else if !b.bit(d, MODE_CONTEXTS[c.weights[1]][1]) {
+        k.mode = NEAREST
+        v = at.hold(c.nearest)
+    } else if !b.bit(d, MODE_CONTEXTS[c.weights[2]][2]) {
+        k.mode = NEAR
+        v = at.hold(c.near)
+    } else if !b.bit(d, MODE_CONTEXTS[c.weights[3]][3]) {
+        k.mode = NEW
+        v = read_vector(p, at.hold(c.best), mut b, d)
+    } else {
+        k.mode = SPLIT
+        read_split(mut k, above, left, at.hold(c.best), p, mut b, d)
+        return
+    }
+    k.vectors = [v; 16]
+}
+
+/// What later macroblocks ask of this one.
+pub fn Block.near(k: Block) -> Near {
+    if k.from == 0 { return Near {} }
+    Near {
+        from: k.from, split: k.mode == SPLIT, v: k.vectors[15],
+        below: [k.vectors[12], k.vectors[13], k.vectors[14], k.vectors[15]], right: [k.vectors[3], k.vectors[7], k.vectors[11], k.vectors[15]],
+    }
+}

@@ -1,0 +1,125 @@
+/// Prediction from an earlier frame (RFC 6386, section 18), written into the cell that `webp` uses to build a macroblock.
+///
+/// A block inside the frame is filtered straight from the reference. Where a vector points outside, the samples are first copied to
+/// a window of rows of 32 bytes that repeats the edges. A frame is in whole macroblocks, and its edges are those of the
+/// macroblocks, not of the picture.
+namespace vp8
+
+/// A plane of a reference: the width of its rows and their number.
+@derive(Copy)
+pub struct Size { width: u64, height: u64 }
+
+priv const ROW: u64 = 32
+
+/// Memory for prediction, made once for a frame: the samples around a block at an edge, and rows filtered across.
+pub struct Room { window: [u8; 672] = [0; 672], across: [u8; 672] = [0; 672] }
+
+/// Copies the window whose first sample is at (`x`, `y`), which may be outside the plane: two rows above the block and two columns
+/// on its left.
+@overflow(wrap)
+priv fn fetch(plane: [u8], size: Size, x: i64, y: i64, rows: u64, mut out: [u8]) {
+    let (w, h) = (size.width.to_i64(), size.height.to_i64())
+    for r in 0..rows {
+        let from = std.num.clamp(y + r.to_i64(), 0, h - 1).to_u64() * size.width
+        // No filter reads more than 24 columns.
+        for c in 0..24u64 { out[r * ROW + c] = plane[from + std.num.clamp(x + c.to_i64(), 0, w - 1).to_u64()] }
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn wide(v: [u8], at: u64) -> simd<i16, 16> { std.simd.i16x16.widen_u8(std.simd.u8x16.load(v, at)) }
+
+/// Sixteen samples through the six taps; the first is at `at`, the others `gap` apart.
+///
+/// The sum with 64 for rounding lies from -8096 to 40864. With 8192 more it lies in 16 bits without a sign, so sums that wrap come
+/// out right.
+@inline(always)
+@overflow(wrap)
+priv fn six(v: [u8], at: u64, gap: u64, taps: [simd<i16, 16>; 6]) -> simd<u8, 16> {
+    let sum = wide(v, at - 2 * gap) * taps[0] + wide(v, at - gap) * taps[1] + wide(v, at) * taps[2] + wide(v, at + gap) * taps[3]
+        + wide(v, at + 2 * gap) * taps[4] + wide(v, at + 3 * gap) * taps[5] + std.simd.i16x16.splat(8256)
+    let r = ((sum >> std.simd.i16x16.splat(7)) & std.simd.i16x16.splat(511)) - std.simd.i16x16.splat(64)
+    webp.pack(webp.clip_16(r))
+}
+
+/// Sixteen samples between two, `f` eighths of the way to the second.
+@inline(always)
+@overflow(wrap)
+priv fn two(v: [u8], at: u64, gap: u64, f: i16) -> simd<u8, 16> {
+    let sum = wide(v, at) * std.simd.i16x16.splat(128 - 16 * f) + wide(v, at + gap) * std.simd.i16x16.splat(16 * f) + std.simd.i16x16.splat(64)
+    // At most 255 * 128 + 64, which has a sign bit of zero.
+    webp.pack(sum >> std.simd.i16x16.splat(7))
+}
+
+@inline(always)
+priv fn taps_of(f: u64) -> [simd<i16, 16>; 6] {
+    let t = SIX_TAPS[f]
+    [std.simd.i16x16.splat(t[0]), std.simd.i16x16.splat(t[1]), std.simd.i16x16.splat(t[2]), std.simd.i16x16.splat(t[3]), std.simd.i16x16.splat(t[4]), std.simd.i16x16.splat(t[5])]
+}
+
+/// Stores the first `n` of sixteen samples.
+@inline(always)
+@overflow(wrap)
+priv fn put(mut cell: [u8; 1024], at: u64, n: u64, v: simd<u8, 16>) {
+    if n == 16 {
+        v.store(mut cell, at)
+        return
+    }
+    let t: [u8; 16] = [0; 16]
+    v.store(mut t, 0)
+    if n == 8 { std.bytes.store_u64_le_slice(mut cell, at, std.bytes.load_u64_le(t, 0)) } else { std.bytes.store_u32_le_slice(mut cell, at, std.bytes.load_u32_le(t, 0)) }
+}
+
+/// Filters a block whose first sample is at `start` of `src`, with rows `row` apart, and `fx` and `fy` eighths past it.
+@inline(always)
+@overflow(wrap)
+priv fn filter(src: [u8], start: u64, row: u64, fx: u64, fy: u64, w: u64, h: u64, bilinear: bool, mut across: [u8; 672], mut cell: [u8; 1024], to: u64) {
+    if fy == 0 {
+        if fx == 0 {
+            for r in 0..h { put(mut cell, to + r * webp.LINE, w, std.simd.u8x16.load(src, start + r * row)) }
+            return
+        }
+        let taps = taps_of(fx)
+        for r in 0..h {
+            let at = start + r * row
+            put(mut cell, to + r * webp.LINE, w, if bilinear { two(src, at, 1, fx.to_i16()) } else { six(src, at, 1, taps) })
+        }
+        return
+    }
+    let taps = taps_of(fy)
+    if fx == 0 {
+        for r in 0..h {
+            let at = start + r * row
+            put(mut cell, to + r * webp.LINE, w, if bilinear { two(src, at, row, fy.to_i16()) } else { six(src, at, row, taps) })
+        }
+        return
+    }
+    // Across first, with the rows above and below that the way down needs. The rows of the block begin at the third.
+    let sideways = taps_of(fx)
+    let (above, below) = if bilinear { (0u64, 1u64) } else { (2u64, 3u64) }
+    for r in 0..h + above + below {
+        let at = start + r * row - above * row
+        let v = if bilinear { two(src, at, 1, fx.to_i16()) } else { six(src, at, 1, sideways) }
+        v.store(mut across, (r + 2 - above) * ROW)
+    }
+    for r in 0..h {
+        let at = (r + 2) * ROW
+        put(mut cell, to + r * webp.LINE, w, if bilinear { two(across, at, ROW, fy.to_i16()) } else { six(across, at, ROW, taps) })
+    }
+}
+
+/// Predicts a block of `w` x `h` samples (4, 8 or 16) into the cell at `to`. `x` and `y` are its place in the plane in eighths of a
+/// sample, already moved by the vector. `bilinear` chooses the filter of versions 1 to 3.
+@overflow(wrap)
+pub fn predict(plane: [u8], size: Size, x: i64, y: i64, w: u64, h: u64, bilinear: bool, mut room: Room, mut cell: [u8; 1024], to: u64) {
+    let (fx, fy) = ((x & 7).to_u64(), (y & 7).to_u64())
+    let (left, top) = (x >> 3, y >> 3)
+    // The filters read two samples before a block and, with 16 at a time, 18 past its first; down they read three rows past it.
+    if left >= 2 && top >= 2 && left + 19 <= size.width.to_i64() && top + h.to_i64() + 3 <= size.height.to_i64() {
+        filter(plane, top.to_u64() * size.width + left.to_u64(), size.width, fx, fy, w, h, bilinear, mut room.across, mut cell, to)
+        return
+    }
+    fetch(plane, size, left - 2, top - 2, h + 5, mut room.window)
+    filter(room.window, 2 * ROW + 2, ROW, fx, fy, w, h, bilinear, mut room.across, mut cell, to)
+}

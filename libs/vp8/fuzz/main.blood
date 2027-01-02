@@ -1,0 +1,237 @@
+/// Feeds damaged streams to the decoder. Every input depends only on its number, so a failure can be repeated:
+/// `fuzz SEEDS_DIR FIRST COUNT [SECONDS]`. The seeds are IVF files. A crash ends the program; so does an input that takes longer than five
+/// seconds, or that gives something else the second time. With a COUNT of 1 the input is written to the file `fuzz-input`.
+namespace vp8.fuzz
+
+/// A random number generator (splitmix64).
+@derive(Copy)
+priv struct Dice { state: u64 }
+
+@overflow(wrap)
+priv fn next(mut r: Dice) -> u64 {
+    r.state += 0x9E37_79B9_7F4A_7C15
+    let z = r.state
+    z = (z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB
+    z ^ (z >> 31)
+}
+
+priv fn below(mut r: Dice, n: u64) -> u64 { if n == 0 { 0 } else { next(mut r) % n } }
+
+priv struct Seed {
+    name: str
+    head: Vec<u8>
+    packets: Vec<Vec<u8>>
+    /// What it gives undamaged.
+    good: Outcome
+}
+
+/// What came out of a stream: how many pictures, a number made of all their samples, and the message.
+@derive(Eq)
+priv struct Outcome { pictures: u64 = 0, sum: u64 = 0, why: str = "" }
+
+/// Takes an IVF file apart.
+priv fn split(d: [u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let packets: Vec<Vec<u8>> = []
+    let at: u64 = 32
+    while at + 12 <= d.len() {
+        let n = std.bytes.load_u32_le(d, at).to_u64()
+        at += 12
+        if n > d.len() - at { break }
+        packets.push(d[at..at + n].to_vec())
+        at += n
+    }
+    (d[0..32].to_vec(), move packets)
+}
+
+priv fn put_together(head: Vec<u8>, packets: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(head)
+    let time: u64 = 0
+    for p in packets {
+        out.push_u32_le(p.len().to_u32())
+        out.push_u64_le(time)
+        out.push_bytes(p)
+        time += 1
+    }
+    out.into_vec()
+}
+
+/// Damages one packet in place.
+priv fn harm(mut b: Vec<u8>, other: [u8], mut r: Dice) {
+    if b.is_empty() { return }
+    // The first bytes with the size, the header and the modes behind them, or anywhere.
+    let place = below(mut r, 10)
+    let span: u64 = if place < 3 { 12 } else if place < 7 { 120 } else { b.len() }
+    let at = below(mut r, std.num.min(span, b.len()))
+    let what = below(mut r, 20)
+    if what < 10 {
+        b[at] = b[at] ^ (1u8 << below(mut r, 8).to_u8())
+    } else if what < 13 {
+        b[at] = next(mut r).to_u8()
+    } else if what < 14 {
+        for i in 0..below(mut r, 8) { if at + i < b.len() { b[at + i] = next(mut r).to_u8() } }
+    } else if what < 15 {
+        let v: u8 = if below(mut r, 2) == 0 { 0 } else { 255 }
+        for i in 0..std.num.min(1 + below(mut r, 200), b.len() - at) { b[at + i] = v }
+    } else if what < 16 {
+        b.truncate(at)
+    } else if what < 18 {
+        // Bytes are lost.
+        let to = std.num.min(at + 1 + below(mut r, 100), b.len())
+        let tail = b.view_of()[to..].to_vec()
+        b.truncate(at)
+        for x in tail { b.push(x) }
+    } else {
+        // A piece of another packet.
+        let from = below(mut r, other.len())
+        let n = std.num.min(below(mut r, 400), std.num.min(b.len() - at, other.len() - from))
+        for i in 0..n { b[at + i] = other[from + i] }
+    }
+}
+
+/// Damages a copy of the seed in one to four places.
+priv fn damage(s: Seed, all: Vec<Seed>, mut r: Dice) -> Vec<u8> {
+    let packets = s.packets.clone()
+    for _ in 0..1 + below(mut r, 4) {
+        let n = packets.len()
+        if n == 0 { break }
+        let k = below(mut r, n)
+        let what = below(mut r, 20)
+        if what < 15 {
+            let other = packets[below(mut r, n)].clone()
+            harm(mut packets[k], other, mut r)
+        } else if what < 16 {
+            // A packet is lost, comes twice, or two are changed over.
+            let _ = try packets.remove(k)
+        } else if what < 17 {
+            let copy = packets[k].clone()
+            packets.push(move copy)
+        } else if what < 18 {
+            packets.swap(k, below(mut r, n))
+        } else {
+            // One of another stream, which may have another size and other partitions.
+            let t: view Seed = all[below(mut r, all.len())]
+            if !t.packets.is_empty() { packets[k] = t.packets[below(mut r, t.packets.len())].clone() }
+        }
+    }
+    let d = put_together(s.head, packets)
+    // Now and then the file itself is damaged.
+    if below(mut r, 12) == 0 { harm(mut d, s.head, mut r) }
+    d
+}
+
+@overflow(wrap)
+priv fn add_up(d: [u8], from: u64) -> u64 {
+    let sum = from
+    let i: u64 = 0
+    while i + 8 <= d.len() {
+        sum = (sum ^ std.bytes.load_u64_le(d, i)) * 0x9E37_79B9_7F4A_7C15
+        sum ^= sum >> 29
+        i += 8
+    }
+    while i < d.len() {
+        sum = (sum ^ d[i].to_u64()) * 0x9E37_79B9_7F4A_7C15
+        i += 1
+    }
+    sum
+}
+
+/// Decodes everything.
+priv fn decode(d: Vec<u8>) -> Outcome {
+    let out = Outcome {}
+    match try vp8.Packets.of_ivf(d) {
+        .Ok(packets) => {
+            let crew = vp8.Crew.new()
+            let v = vp8.Video.new(packets.clone(), vp8.Options {})
+            collect(mut v, crew, d, mut out)
+            crew.stop()
+            v.close(crew)
+            crew.close()
+        }
+        .Err(vp8.Bad { why }) => { out.why = why.clone() }
+    }
+    out
+}
+
+priv fn collect(mut v: vp8.Video, crew: vp8.Crew, d: [u8], mut out: Outcome) {
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        match try v.next(crew, d) {
+            .Ok(.Some(f)) => {
+                bytes.clear()
+                f.write(mut bytes)
+                crew.give_back(move f)
+                out.pictures += 1
+                out.sum = add_up(bytes, out.sum)
+            }
+            .Ok(.None) => return
+            .Err(vp8.Bad { why }) => {
+                out.why = why.clone()
+                return
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { run(std.os.args()) } }
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        if args.len() < 3 {
+            std.sys.Stdio.eprintln("fuzz SEEDS_DIR FIRST COUNT [SECONDS]")
+            return 2
+        }
+        let first = std.num.parse_u64(args[1])?
+        let count = std.num.parse_u64(args[2])?
+        let limit = if args.len() > 3 { std.num.parse_u64(args[3])? } else { 1_000_000 }
+        let seeds: Vec<Seed> = []
+        let names = [e.name.clone() for e in std.sys.Fs.list(args[0])?]
+        names.sort()
+        for name in names {
+            let bytes = std.sys.Fs.read(std.path.join(args[0], name))?
+            let good = decode(bytes.clone())
+            if good.why != "" { std.sys.Stdio.eprintln("$name: ${good.why}") }
+            let (head, packets) = split(bytes)
+            seeds.push(Seed { name: name.clone(), head: move head, packets: move packets, good: move good })
+        }
+        let began = std.perf.now_ns()
+        let slowest: u64 = 0
+        let (told, same, silent, pictures): (u64, u64, u64, u64) = (0, 0, 0, 0)
+        for i in first..first + count {
+            let r = Dice { state: i }
+            let s: view Seed = seeds[below(mut r, seeds.len())]
+            let data = damage(s, seeds, mut r)
+            if count == 1 { std.sys.Fs.write("fuzz-input", data.clone())? }
+            let start = std.perf.now_ns()
+            let one = decode(data.clone())
+            let took = std.perf.now_ns() - start
+            slowest = std.num.max(slowest, took)
+            if took > 5_000_000_000 {
+                std.sys.Stdio.eprintln("input $i from ${s.name} takes ${took / 1_000_000} ms")
+                return 3
+            }
+            if i % 4 == 0 || count == 1 {
+                let again = decode(data)
+                if !(again == one) {
+                    std.sys.Stdio.eprintln("input $i from ${s.name}: ${one.pictures} pictures (${one.why}), then ${again.pictures} (${again.why})")
+                    return 3
+                }
+            }
+            pictures += one.pictures
+            if one.why != "" { told += 1 } else if one == s.good { same += 1 } else { silent += 1 }
+            let over = (std.perf.now_ns() - began) / 1_000_000_000 >= limit
+            if (i + 1) % 1000 == 0 || i + 1 == first + count || over {
+                std.sys.Stdio.write_out("${i + 1 - first} inputs from $first on: reported $told, all pictures as before $same, other pictures without a message $silent, pictures $pictures, slowest ${slowest / 1_000_000} ms\n")?
+            }
+            if over { return 0 }
+        }
+        0
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("$path: $kind")
+            1
+        }
+        std.Malformed { .. } | std.Overflow {} => 2,
+    }
+}

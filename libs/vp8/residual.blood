@@ -1,0 +1,73 @@
+/// The coefficients of a macroblock (RFC 6386, section 13) and how they are added to its prediction (section 14).
+namespace vp8
+
+/// Sixteen blocks of luma, four of Cb and four of Cr. `ends` are the places behind the last coefficient of each block.
+pub struct Coefficients { levels: [i16; 400] = [0; 400], ends: [u8; 24] = [0; 24] }
+
+/// Reads the coefficients and returns whether there is any. `above` and `left` say which neighbouring blocks had some: four of luma,
+/// two of Cb, two of Cr and Y2. `flat` says that the first coefficients of luma have a block of their own.
+@overflow(wrap)
+pub fn Coefficients.read(mut c: Coefficients, probs: [u8; 1056], s: webp.Steps, flat: bool, mut b: webp.Bools, d: [u8], mut above: [u8], mut left: [u8; 9]) -> bool {
+    let any: u64 = 0
+    let (kind, first) = if flat { (0u64, 1u64) } else { (3u64, 0u64) }
+    if flat {
+        let y2: [i16; 16] = [0; 16]
+        let n = b.block(d, probs, 1, (above[8] + left[8]).to_u64(), 0, s.flat_dc, s.flat_ac, mut y2, 0)
+        let full: u8 = if n > 0 { 1 } else { 0 }
+        above[8] = full
+        left[8] = full
+        any |= n
+        if n > 0 {
+            let dc = webp.walsh_back(y2)
+            for i in 0..16u64 { c.levels[i * 16] = dc[i] }
+        }
+    }
+    for i in 0..16u64 {
+        let (x, y) = (i & 3, i >> 2)
+        let n = b.block(d, probs, kind, (above[x] + left[y]).to_u64(), first, s.y_dc, s.y_ac, mut c.levels, i * 16)
+        let full: u8 = if n > first { 1 } else { 0 }
+        above[x] = full
+        left[y] = full
+        c.ends[i] = (if n > first { n } else { 0 }).to_u8()
+        any |= c.ends[i].to_u64() | (if c.levels[i * 16] != 0 { 1 } else { 0 })
+    }
+    for i in 0..8u64 {
+        let (x, y) = (4 + (i >> 2) * 2 + (i & 1), 4 + (i >> 2) * 2 + ((i >> 1) & 1))
+        let n = b.block(d, probs, 2, (above[x] + left[y]).to_u64(), 0, s.c_dc, s.c_ac, mut c.levels, 256 + i * 16)
+        let full: u8 = if n > 0 { 1 } else { 0 }
+        above[x] = full
+        left[y] = full
+        c.ends[16 + i] = n.to_u8()
+        any |= n
+    }
+    any > 0
+}
+
+/// Adds block `i` to the samples at `at`.
+@inline(always)
+@overflow(wrap)
+pub fn Coefficients.add(c: Coefficients, i: u64, mut cell: [u8; 1024], at: u64) {
+    if c.ends[i] > 1 { webp.cosine_back(c.levels, i * 16, mut cell, at) } else if c.levels[i * 16] != 0 { webp.cosine_flat(c.levels[i * 16], mut cell, at) }
+}
+
+/// Adds the sixteen blocks of luma.
+@overflow(wrap)
+pub fn Coefficients.add_luma(c: Coefficients, mut cell: [u8; 1024]) {
+    for y in 0..4u64 {
+        let i = y * 4
+        if c.ends[i] | c.ends[i + 1] | c.ends[i + 2] | c.ends[i + 3] > 1 {
+            webp.cosine_four(c.levels, [i * 16, i * 16 + 16, i * 16 + 32, i * 16 + 48], mut cell, webp.small_at(i), webp.small_at(i) + 8)
+        } else { for x in 0..4u64 { c.add(i + x, mut cell, webp.small_at(i + x)) } }
+    }
+}
+
+/// Adds the blocks of Cb and Cr.
+@overflow(wrap)
+pub fn Coefficients.add_chroma(c: Coefficients, mut cell: [u8; 1024]) {
+    for y in 0..2u64 {
+        let i = 16 + y * 2
+        if c.ends[i] | c.ends[i + 1] | c.ends[i + 4] | c.ends[i + 5] > 1 {
+            webp.cosine_four(c.levels, [i * 16, i * 16 + 16, i * 16 + 64, i * 16 + 80], mut cell, webp.CB + y * 128, webp.CR + y * 128)
+        } else { for k in 0..4u64 { c.add(i + (k >> 1) * 4 + (k & 1), mut cell, webp.CB + (k >> 1) * 16 + y * 128 + (k & 1) * 4) } }
+    }
+}

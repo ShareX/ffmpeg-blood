@@ -1,0 +1,9 @@
+/// The bbvp8 command.
+Package {
+    name: "vp8.cli"
+    entry: "vp8.cli.main"
+    deps: [
+        Dep { name: "vp8", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+    ]
+    caps: [.Fs, .Stdio, .Env, .Scheduler]
+}

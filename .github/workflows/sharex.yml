@@ -56,7 +56,7 @@ jobs:
             sha256: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249
         packages:
           - name: reading
-            list: mp4 mkv subs h264 hevc vp9 av1 thumbs jpeg frames frames/cli webp hls
+            list: mp4 mkv subs h264 hevc vp8 vp9 av1 thumbs jpeg frames frames/cli webp hls
           - name: sound and writing
             list: aac mp3 opus vorbis flac resample loud gif scale h264enc hevcenc vp9enc av1enc trial
     steps:

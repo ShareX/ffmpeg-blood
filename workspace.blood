@@ -78,6 +78,10 @@ Workspace {
         "libs/titles",
         "libs/trial",
         "libs/vorbis",
+        // FORK PATCH: #14
+        "libs/vp8",
+        "libs/vp8/cli",
+        "libs/vp8/fuzz",
         "libs/vp9",
         "libs/vp9/cli",
         "libs/vp9/fuzz",

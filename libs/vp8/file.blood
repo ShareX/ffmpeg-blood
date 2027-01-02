@@ -1,0 +1,129 @@
+/// Finds the packets of a video file: WebM and Matroska, MP4 and QuickTime, and IVF. One packet holds one VP8 frame.
+namespace vp8
+
+/// The file or its video cannot be read.
+pub struct Bad { pub why: str }
+
+@derive(Copy)
+pub struct Packet {
+    from: u64
+    len: u64
+    /// When it is shown, in units of [[Packets.timescale]].
+    time: Option<i64> = .None
+    /// Whether the file says that its picture is only there for decoding.
+    hidden: bool = false
+    /// Whether decoding starts anew here, because a part of the file is repeated or left out.
+    anew: bool = false
+}
+
+pub struct Packets {
+    priv list: Vec<Packet> = []
+    /// How many units of time a second has.
+    pub timescale: Option<u64> = .None
+    /// What was wrong with the file and could be passed over.
+    pub notes: Vec<str> = []
+}
+
+pub fn Packets.len(p: Packets) -> u64 { p.list.len() }
+
+/// The packets of the video whose bytes are `d` and which is open as `fd`.
+pub fn Packets.open(d: [u8], fd: std.os.Fd) -> Packets needs { std.sys.Fs } fails { Bad } {
+    if d.len() >= 32 && d[0..4].eq(b"DKIF") { return Packets.of_ivf(d)? }
+    if d.len() >= 4 && std.bytes.load_u32_be(d, 0) == 0x1A45DFA3 {
+        let f = mkv.File.read(fd, .All) catch {
+            mp4.Bad { why } => fail Bad { why }
+            std.sys.IoError { kind, .. } => fail Bad { why: "the file cannot be read: $kind" }
+        }
+        return Packets.of_webm(move f)?
+    }
+    if is_movie(d) {
+        let m = mp4.Movie.read(fd) catch {
+            mp4.Bad { why } => fail Bad { why }
+            std.sys.IoError { kind, .. } => fail Bad { why: "the file cannot be read: $kind" }
+        }
+        return Packets.of_movie(m)?
+    }
+    fail Bad { why: "this is neither a WebM, Matroska, MP4 nor IVF file" }
+}
+
+/// Whether the bytes begin like an MP4 or QuickTime file.
+priv fn is_movie(d: [u8]) -> bool {
+    if d.len() < 8 { return false }
+    for kind in ["ftyp", "moov", "mdat", "free", "skip", "wide"] { if std.bytes.load_u32_be(d, 4) == mp4.tag(kind) { return true } }
+    false
+}
+
+/// An IVF file: 32 bytes of header, then for each packet its length, its time and its data.
+pub fn Packets.of_ivf(d: [u8]) -> Packets fails { Bad } {
+    if d.len() < 32 || !d[0..4].eq(b"DKIF") { fail Bad { why: "this is no IVF file" } }
+    if !d[8..12].eq(b"VP80") { fail Bad { why: "the video in this file is not VP8" } }
+    let p = Packets {}
+    let (rate, unit) = (std.bytes.load_u32_le(d, 16).to_u64(), std.bytes.load_u32_le(d, 20).to_u64())
+    if rate > 0 && unit == 1 { p.timescale = .Some(rate) }
+    let at: u64 = 32
+    while at + 12 <= d.len() {
+        let len = std.bytes.load_u32_le(d, at).to_u64()
+        let time = std.bytes.load_u64_le(d, at + 4)
+        at += 12
+        if len > d.len() - at {
+            p.notes.push("warning: the file is incomplete; the packets that are there are used")
+            break
+        }
+        if p.list.len() >= mp4.MOST { fail Bad { why: "the file has too many packets" } }
+        p.list.push(Packet { from: at, len, time: if time < 1_000_000_000_000_000 { .Some(time.to_i64()) } else { .None } })
+        at += len
+    }
+    if p.list.is_empty() { fail Bad { why: "the file has no whole packet" } }
+    move p
+}
+
+pub fn Packets.of_webm(move f: mkv.File) -> Packets fails { Bad } {
+    let other = ""
+    let p = Packets { timescale: .Some(1_000_000_000), notes: mkv.what_is_wrong(f) }
+    for t in f.tracks {
+        if t.kind != 1 { continue }
+        if t.codec_id != "V_VP8" {
+            other = t.codec_id.clone()
+            continue
+        }
+        if t.closed != "" { fail Bad { why: "the video cannot be used: ${t.closed}" } }
+        if t.front.len > 0 { fail Bad { why: "packets without their first bytes are not supported" } }
+        for x in t.packets {
+            let time: Option<i64> = if x.time > -1_000_000_000_000 && x.time < 1_000_000_000_000 && f.tick <= 1_000_000 { .Some(x.time * f.tick.to_i64()) } else { .None }
+            p.list.push(Packet { from: x.pos, len: x.size.to_u64(), time })
+        }
+        return move p
+    }
+    if other != "" { fail Bad { why: "the video in this file is $other, not VP8" } }
+    fail Bad { why: "the file has no video" }
+}
+
+pub fn Packets.of_movie(m: mp4.Movie) -> Packets fails { Bad } {
+    let found: Option<u64> = .None
+    let other = ""
+    for t in 0..m.tracks.len() {
+        if m.tracks[t].handler != mp4.tag("vide") { continue }
+        if m.tracks[t].codec == "vp8" {
+            if found is .None { found = .Some(t) }
+        } else {
+            other = m.tracks[t].codec.clone()
+        }
+    }
+    let .Some(t) = found else {
+        if other == "" { fail Bad { why: "the file has no video" } }
+        fail Bad { why: "the video in this file is $other, not VP8" }
+    }
+    let plan = mp4.plan(m, t) catch { mp4.Bad { why } => fail Bad { why } }
+    let p = Packets { timescale: .Some(m.tracks[t].timescale) }
+    for part in plan.parts {
+        let s = mp4.Samples.new(t)
+        for i in 0..part.last {
+            let next = s.next(m) catch { mp4.Bad { why } => fail Bad { why } }
+            let .Some(x) = next else { break }
+            if i < part.first { continue }
+            if p.list.len() >= mp4.MOST { fail Bad { why: "the file has too many packets" } }
+            p.list.push(Packet { from: x.pos, len: x.size, time: .Some(x.pts + part.shift), hidden: part.hides(x), anew: i == part.first })
+        }
+    }
+    move p
+}

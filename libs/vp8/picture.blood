@@ -1,0 +1,298 @@
+/// Decoding one frame: what stays from the frames before it, and its macroblocks row by row, each predicted, completed with its
+/// coefficients, and filtered.
+namespace vp8
+
+/// What the decoder carries from frame to frame.
+pub struct Decoder {
+    priv width: u64 = 0
+    priv height: u64 = 0
+    priv lasting: Lasting = Lasting {}
+    /// Four pictures: at most three are references, so one is free for the next frame.
+    priv pictures: Vec<webp.Planes> = []
+    priv last: u64 = 0
+    priv golden: u64 = 0
+    priv altref: u64 = 0
+    /// Whether a key frame gave all three references.
+    priv ready: bool = false
+    /// The segment of each macroblock.
+    priv map: Vec<u8> = []
+    pub colour_space: u64 = 0
+}
+
+/// What is remembered from the row above and from the left while one frame is decoded.
+priv struct Around {
+    /// Modes of blocks of 4x4, for key frames.
+    modes: Vec<u8>, left_modes: [u8; 4],
+    /// Whether blocks had coefficients: four of luma, two of Cb, two of Cr, Y2.
+    full: Vec<u8>, left_full: [u8; 9],
+    /// The last rows of the macroblocks above before the filter: luma, then 16 more bytes, Cb, Cr.
+    y: Vec<u8>, u: Vec<u8>, v: Vec<u8>,
+    near: Vec<Near>,
+}
+
+/// What stays the same for all macroblocks of a frame.
+priv struct Job { d: [u8], h: Header, probs: Probs, key: bool, version: u8, across: u64, down: u64 }
+
+/// Takes the size of a new key frame.
+priv fn Decoder.resize(mut s: Decoder, width: u64, height: u64) {
+    if s.width == width && s.height == height && s.pictures.len() == 4 { return }
+    let (across, down) = ((width + 15) / 16, (height + 15) / 16)
+    s.pictures = []
+    for _ in 0..4 { s.pictures.push(webp.Planes.new(across, down)) }
+    s.map = Vec.filled(across * down, 0)
+    s.width = width
+    s.height = height
+}
+
+/// Decodes one frame. Returns whether it is to be shown; [[Decoder.write]] then gives the picture of the latest one.
+pub fn Decoder.decode(mut s: Decoder, d: [u8]) -> Option<u64> fails { Bad } {
+    let t = Tag.read(d)?
+    if !t.key && !s.ready { fail Bad { why: "it needs an earlier frame, and no key frame came before it" } }
+    let (width, height) = if t.key { (t.width, t.height) } else { (s.width, s.height) }
+    let (across, down) = ((width + 15) / 16, (height + 15) / 16)
+    let modes = webp.Bools.new(t.from, t.middle)
+    let kept = Probs {}
+    let h = Header.read(t.key, mut s.lasting, mut kept, mut modes, d)
+    if modes.over() { fail Bad { why: "it ends inside its header" } }
+
+    // Section 9.5: the sizes of all partitions of coefficients but the last, then the partitions.
+    if (h.parts - 1) * 3 > d.len() - t.middle { fail Bad { why: "it ends before its coefficients" } }
+    let parts: Vec<webp.Bools> = []
+    let at = t.middle + (h.parts - 1) * 3
+    for i in 0..h.parts {
+        let size = if i + 1 < h.parts { std.bytes.load_u24_le(d, t.middle + i * 3).to_u64() } else { d.len() - at }
+        if size > d.len() - at { fail Bad { why: "it ends inside its coefficients" } }
+        parts.push(webp.Bools.new(at, at + size))
+        at += size
+    }
+
+    if t.key {
+        s.resize(width, height)
+        s.colour_space = h.colour_space
+    }
+    let cur: u64 = 0
+    while s.ready && (cur == s.last || cur == s.golden || cur == s.altref) { cur += 1 }
+    // Taken out of the list, so that the references can be read while it is written.
+    let out = std.mem.replace(mut s.pictures[cur], webp.Planes.new(0, 0))
+    let j = Job { d, h, probs: s.lasting.probs, key: t.key, version: t.version, across, down }
+    let r = try s.rows(j, mut modes, mut parts, mut out)
+    s.pictures[cur] = move out
+    if r is .Err(Bad { why }) { fail Bad { why: why.clone() } }
+
+    let (last, golden, altref) = (s.last, s.golden, s.altref)
+    s.golden = if h.new_golden { cur } else if h.copy_golden == 1 { last } else if h.copy_golden == 2 { altref } else { golden }
+    s.altref = if h.new_altref { cur } else if h.copy_altref == 1 { last } else if h.copy_altref == 2 { golden } else { altref }
+    if h.new_last { s.last = cur }
+    if t.key { s.ready = true }
+    if !h.keep { s.lasting.probs = kept }
+    if t.shown { .Some(cur) } else { .None }
+}
+
+/// Appends picture `at` as it is shown: luma, Cb and Cr.
+pub fn Decoder.write(s: Decoder, at: u64, mut out: std.bytes.Bytes) { s.pictures[at].push_plane(s.width, s.height, mut out) }
+
+pub fn Decoder.width(s: Decoder) -> u64 { s.width }
+
+pub fn Decoder.height(s: Decoder) -> u64 { s.height }
+
+/// Forgets the references: the next frame has to be a key frame.
+pub fn Decoder.forget(mut s: Decoder) { s.ready = false }
+
+/// Puts the rows above into the cell.
+@overflow(wrap)
+priv fn load_above(mut c: [u8; 1024], a: Around, mx: u64, top: bool, last: bool) {
+    if top {
+        for i in 0..20u64 { c[webp.LUMA - webp.LINE + i] = 127 }
+        for i in 0..8u64 {
+            c[webp.CB - webp.LINE + i] = 127
+            c[webp.CR - webp.LINE + i] = 127
+        }
+        return
+    }
+    std.simd.u8x16.load(a.y, mx * 16).store(mut c, webp.LUMA - webp.LINE)
+    // On the right end of the picture the last sample is repeated.
+    let more = if last { a.y[mx * 16 + 15].to_u32() * 0x01010101 } else { std.bytes.load_u32_le(a.y, mx * 16 + 16) }
+    std.bytes.store_u32_le_slice(mut c, webp.LUMA - webp.LINE + 16, more)
+    std.bytes.store_u64_le_slice(mut c, webp.CB - webp.LINE, std.bytes.load_u64_le(a.u, mx * 8))
+    std.bytes.store_u64_le_slice(mut c, webp.CR - webp.LINE, std.bytes.load_u64_le(a.v, mx * 8))
+}
+
+@overflow(wrap)
+priv fn keep_below(c: [u8; 1024], mut a: Around, mx: u64) {
+    std.simd.u8x16.load(c, webp.LUMA + 15 * webp.LINE).store(mut a.y, mx * 16)
+    std.bytes.store_u64_le_slice(mut a.u, mx * 8, std.bytes.load_u64_le(c, webp.CB + 7 * webp.LINE))
+    std.bytes.store_u64_le_slice(mut a.v, mx * 8, std.bytes.load_u64_le(c, webp.CR + 7 * webp.LINE))
+}
+
+/// Section 12: prediction from the samples around, with the coefficients added.
+@overflow(wrap)
+priv fn build_intra(mut c: [u8; 1024], k: Block, v: Coefficients, any: bool, mx: u64, my: u64) {
+    if k.mode == B_PRED {
+        // The blocks below on the right end use the same samples of the row above.
+        let more = std.bytes.load_u32_le(c, webp.LUMA - webp.LINE + 16)
+        for i in 1..4u64 { std.bytes.store_u32_le_slice(mut c, webp.LUMA - webp.LINE + 16 + i * 128, more) }
+        for i in 0..16u64 {
+            let at = webp.small_at(i)
+            webp.put_small(mut c, at, webp.predict_small(webp.edges(c, at), k.small[i]))
+            if any { v.add(i, mut c, at) }
+        }
+    } else {
+        webp.predict_square(mut c, webp.LUMA, 16, k.mode, mx > 0, my > 0)
+        if any { v.add_luma(mut c) }
+    }
+    webp.predict_square(mut c, webp.CB, 8, k.chroma, mx > 0, my > 0)
+    webp.predict_square(mut c, webp.CR, 8, k.chroma, mx > 0, my > 0)
+    if any { v.add_chroma(mut c) }
+}
+
+/// The vector for the 4x4 samples of chroma under four blocks of luma: their mean, rounded away from zero at a half.
+@overflow(wrap)
+priv fn mean_of(a: i32, b: i32, c: i32, d: i32) -> i32 {
+    let s = a + b + c + d
+    (s + (if s < 0 { -2 } else { 2 })) / 4
+}
+
+/// Section 18: prediction from a reference.
+@overflow(wrap)
+priv fn build_inter(mut c: [u8; 1024], k: Block, from: view webp.Planes, version: u8, mx: u64, my: u64, mut room: Room) {
+    let size = Size { width: from.across * 16, height: from.down * 16 }
+    let half = Size { width: from.across * 8, height: from.down * 8 }
+    let bilinear = version != 0
+    // Version 3 moves chroma by whole samples only.
+    let whole: i32 = if version == 3 { -8 } else { -1 }
+    let (x, y) = ((mx * 128).to_i64(), (my * 128).to_i64())
+    let (cx, cy) = ((mx * 64).to_i64(), (my * 64).to_i64())
+    let y_plane: [u8] = from.y.view_of()
+    let u_plane: [u8] = from.u.view_of()
+    let v_plane: [u8] = from.v.view_of()
+    if k.mode != SPLIT {
+        let v = k.vectors[0]
+        predict(y_plane, size, x + v.x.to_i64() * 2, y + v.y.to_i64() * 2, 16, 16, bilinear, mut room, mut c, webp.LUMA)
+        let (a, b) = (cx + (v.x & whole).to_i64(), cy + (v.y & whole).to_i64())
+        predict(u_plane, half, a, b, 8, 8, bilinear, mut room, mut c, webp.CB)
+        predict(v_plane, half, a, b, 8, 8, bilinear, mut room, mut c, webp.CR)
+        return
+    }
+    for q in 0..4u64 {
+        let (qx, qy) = ((q & 1) * 2, (q >> 1) * 2)
+        let first = qy * 4 + qx
+        let (p, r, s, t) = (k.vectors[first], k.vectors[first + 1], k.vectors[first + 4], k.vectors[first + 5])
+        // Four blocks that move alike are predicted as one.
+        if p == r && p == s && p == t {
+            predict(y_plane, size, x + (qx * 32).to_i64() + p.x.to_i64() * 2, y + (qy * 32).to_i64() + p.y.to_i64() * 2, 8, 8, bilinear, mut room, mut c,
+                webp.small_at(first))
+        } else {
+            for i in [first, first + 1, first + 4, first + 5] {
+                let v = k.vectors[i]
+                predict(y_plane, size, x + ((i & 3) * 32).to_i64() + v.x.to_i64() * 2, y + ((i >> 2) * 32).to_i64() + v.y.to_i64() * 2, 4, 4,
+                    bilinear, mut room, mut c, webp.small_at(i))
+            }
+        }
+        let mxv = mean_of(p.x, r.x, s.x, t.x) & whole
+        let myv = mean_of(p.y, r.y, s.y, t.y) & whole
+        let (a, b) = (cx + ((q & 1) * 32).to_i64() + mxv.to_i64(), cy + ((q >> 1) * 32).to_i64() + myv.to_i64())
+        let at = (q >> 1) * 4 * webp.LINE + (q & 1) * 4
+        predict(u_plane, half, a, b, 4, 4, bilinear, mut room, mut c, webp.CB + at)
+        predict(v_plane, half, a, b, 4, 4, bilinear, mut room, mut c, webp.CR + at)
+    }
+}
+
+/// The filter settings of a macroblock (sections 9.3, 9.4 and 15.4).
+@overflow(wrap)
+priv fn trim_of(s: Lasting, h: Header, k: Block, key: bool, any: bool) -> webp.Trim {
+    let level = h.level
+    if s.segments {
+        let more = s.segment_level[(k.segment & 3).to_u64()]
+        level = std.num.clamp(if s.absolute { more } else { level + more }, 0, 63)
+    }
+    if s.adjusted {
+        level += s.by_frame[(k.from & 3).to_u64()]
+        if k.from == 0 {
+            if k.mode == B_PRED { level += s.by_mode[0] }
+        } else {
+            let kind: u64 = if k.mode == ZERO { 1 } else if k.mode == SPLIT { 3 } else { 2 }
+            level += s.by_mode[kind]
+        }
+        level = std.num.clamp(level, 0, 63)
+    }
+    let t = webp.Trim.of(level, h.sharpness, k.mode != B_PRED && k.mode != SPLIT && !any)
+    // What counts as a steep edge differs between key frames and the others.
+    if !key && t.outer != 0 { t.steep = if level >= 40 { 3 } else if level >= 20 { 2 } else if level >= 15 { 1 } else { 0 } }
+    t
+}
+
+priv fn Decoder.rows(mut s: Decoder, j: Job, mut modes: webp.Bools, mut parts: Vec<webp.Bools>, mut out: webp.Planes) fails { Bad } {
+    let h = j.h
+    let across = j.across
+    let a = Around {
+        modes: Vec.filled(across * 4, 0), left_modes: [0; 4], full: Vec.filled(across * 9, 0), left_full: [0; 9],
+        y: Vec.zeroed_u8(across * 16 + 16), u: Vec.zeroed_u8(across * 8 + 8), v: Vec.zeroed_u8(across * 8 + 8),
+        near: Vec.filled(across, Near {}),
+    }
+    let trims: Vec<webp.Trim> = Vec.filled(across, webp.Trim {})
+    let c = Coefficients {}
+    let room = Room {}
+    let cell: [u8; 1024] = [0; 1024]
+    for my in 0..j.down {
+        a.left_modes = [0; 4]
+        a.left_full = [0; 9]
+        webp.left_edge(mut cell, my == 0)
+        let b = parts[my % h.parts]
+        let left = Near {}
+        let corner = Near {}
+        for mx in 0..across {
+            let k = Block {}
+            let place = my * across + mx
+            if h.mapped { s.map[place] = read_segment(h, mut modes, j.d) }
+            if s.lasting.segments { k.segment = s.map[place] }
+            if h.skips { k.empty = modes.bit(j.d, h.skip_prob) }
+            let above = a.near[mx]
+            if j.key {
+                read_key_modes(mut k, mut modes, j.d, mut a.modes.items.slice_mut(mx * 4, mx * 4 + 4), mut a.left_modes)
+            } else if modes.bit(j.d, h.intra_prob) {
+                read_inter_modes(mut k, h, j.probs, above, left, corner, Bounds.of(mx, my, across, j.down), mut modes, j.d)
+            } else {
+                read_intra_modes(mut k, j.probs, mut modes, j.d)
+            }
+            corner = above
+            left = k.near()
+            a.near[mx] = left
+
+            let flat = k.mode != B_PRED && k.mode != SPLIT
+            let any = false
+            if k.empty {
+                // Y2 keeps what was said last if this macroblock has none.
+                for i in 0..8u64 {
+                    a.full[mx * 9 + i] = 0
+                    a.left_full[i] = 0
+                }
+                if flat {
+                    a.full[mx * 9 + 8] = 0
+                    a.left_full[8] = 0
+                }
+            } else {
+                any = c.read(j.probs.coefficients, h.steps[(k.segment & 3).to_u64()], flat, mut b, j.d, mut a.full.items.slice_mut(mx * 9, mx * 9 + 9), mut a.left_full)
+            }
+            if mx > 0 { webp.step_right(mut cell) }
+            load_above(mut cell, a, mx, my == 0, mx + 1 == across)
+            if k.from == 0 {
+                build_intra(mut cell, k, c, any, mx, my)
+            } else {
+                let at = if k.from == LAST { s.last } else if k.from == GOLDEN { s.golden } else { s.altref }
+                build_inter(mut cell, k, s.pictures[at], j.version, mx, my, mut room)
+                if any {
+                    c.add_luma(mut cell)
+                    c.add_chroma(mut cell)
+                }
+            }
+            if any { c.levels = [0; 400] }
+            out.put_cell(cell, mx, my)
+            keep_below(cell, mut a, mx)
+            trims[mx] = trim_of(s.lasting, h, k, j.key, any)
+        }
+        parts[my % h.parts] = b
+        if b.over() || modes.over() { fail Bad { why: "it ends before its last macroblock" } }
+        // Without a level in the header nothing is filtered, whatever the segments say.
+        if h.level > 0 { out.trim_row(my, trims, h.simple) }
+    }
+}

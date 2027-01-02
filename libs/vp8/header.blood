@@ -1,0 +1,171 @@
+/// The headers of a frame (RFC 6386, sections 9 and 19) and what holds from one frame to the next.
+namespace vp8
+
+/// The most pixels of a picture, as much as the encoders of this repository take.
+pub const MOST_PIXELS: u64 = 35651584
+
+/// The three frames that later ones can predict from.
+pub const LAST: u8 = 1
+pub const GOLDEN: u8 = 2
+pub const ALTREF: u8 = 3
+
+/// What a frame says about itself before the first partition.
+@derive(Copy)
+pub struct Tag {
+    key: bool
+    version: u8
+    shown: bool
+    /// The first partition, and for key frames the size.
+    from: u64
+    middle: u64
+    width: u64 = 0
+    height: u64 = 0
+}
+
+/// Section 9.1. The places count from the start of `d`, which is one frame.
+pub fn Tag.read(d: [u8]) -> Tag fails { Bad } {
+    if d.len() < 3 { fail Bad { why: "it ends inside its first bytes" } }
+    let v = std.bytes.load_u24_le(d, 0).to_u64()
+    let t = Tag { key: v & 1 == 0, version: ((v >> 1) & 7).to_u8(), shown: (v >> 4) & 1 == 1, from: 3, middle: 0 }
+    if t.version > 3 { fail Bad { why: "its version is ${t.version}, and only 0 to 3 are defined" } }
+    if t.key {
+        if d.len() < 10 { fail Bad { why: "it ends inside its size" } }
+        if std.bytes.load_u24_le(d, 3) != 0x2a019d { fail Bad { why: "it does not begin as a key frame does" } }
+        t.from = 10
+        // The two bits above each size ask the player to stretch the picture; decoders leave that alone.
+        t.width = (std.bytes.load_u16_le(d, 6) & 0x3fff).to_u64()
+        t.height = (std.bytes.load_u16_le(d, 8) & 0x3fff).to_u64()
+        if t.width == 0 || t.height == 0 { fail Bad { why: "it has no size" } }
+        if t.width * t.height > MOST_PIXELS { fail Bad { why: "${t.width}x${t.height} is larger than $MOST_PIXELS pixels" } }
+    }
+    let first = v >> 5
+    if first > d.len() - t.from { fail Bad { why: "it ends inside its first part" } }
+    t.middle = t.from + first
+    t
+}
+
+/// Probabilities that a frame may change for itself only or for all that follow.
+@derive(Copy)
+pub struct Probs {
+    coefficients: [u8; 1056] = webp.START_PROBS
+    y_mode: [u8; 4] = Y_MODE_PROBS
+    uv_mode: [u8; 3] = UV_MODE_PROBS
+    vectors: [[u8; 19]; 2] = VECTOR_PROBS
+}
+
+/// Settings that stay until a frame changes them.
+@derive(Copy)
+pub struct Lasting {
+    probs: Probs = Probs {}
+    segments: bool = false
+    absolute: bool = false
+    segment_q: [i64; 4] = [0; 4]
+    segment_level: [i64; 4] = [0; 4]
+    /// Differences of the filter level by the frame that a macroblock predicts from, and by its mode.
+    adjusted: bool = false
+    by_frame: [i64; 4] = [0; 4]
+    by_mode: [i64; 4] = [0; 4]
+}
+
+/// What the header of one frame says.
+@derive(Copy)
+pub struct Header {
+    /// Whether macroblocks name their segment in this frame.
+    mapped: bool = false
+    segment_probs: [u8; 3] = [255; 3]
+    simple: bool = false
+    level: i64 = 0
+    sharpness: i64 = 0
+    /// How many partitions of coefficients there are.
+    parts: u64 = 1
+    steps: [webp.Steps; 4] = [webp.Steps { y_dc: 0, y_ac: 0, flat_dc: 0, flat_ac: 0, c_dc: 0, c_ac: 0 }; 4]
+    /// Which frames this one replaces, and what golden and altref become otherwise: 0 as they are, else as [[copied]] says.
+    new_golden: bool = true
+    new_altref: bool = true
+    new_last: bool = true
+    copy_golden: u64 = 0
+    copy_altref: u64 = 0
+    /// Whether vectors towards golden and altref point the other way.
+    golden_back: bool = false
+    altref_back: bool = false
+    /// Whether changed probabilities hold for later frames.
+    keep: bool = true
+    skips: bool = false
+    skip_prob: u8 = 0
+    intra_prob: u8 = 0
+    last_prob: u8 = 0
+    golden_prob: u8 = 0
+    /// The colour space of a key frame: 0 is BT.601, 1 is not defined.
+    colour_space: u64 = 0
+}
+
+priv fn probability(mut b: webp.Bools, d: [u8]) -> u8 { b.literal(d, 8).to_u8() }
+
+/// Section 9.3.
+priv fn read_segments(mut h: Header, mut s: Lasting, mut b: webp.Bools, d: [u8]) {
+    s.segments = b.flag(d)
+    if !s.segments { return }
+    h.mapped = b.flag(d)
+    if b.flag(d) {
+        s.absolute = b.flag(d)
+        for i in 0..4 { s.segment_q[i] = b.maybe(d, 7) }
+        for i in 0..4 { s.segment_level[i] = b.maybe(d, 6) }
+    }
+    if h.mapped { for i in 0..3 { h.segment_probs[i] = if b.flag(d) { probability(mut b, d) } else { 255 } } }
+}
+
+/// Reads the header from the first partition. `kept` gets the probabilities that hold after this frame if it does not keep its own.
+pub fn Header.read(key: bool, mut s: Lasting, mut kept: Probs, mut b: webp.Bools, d: [u8]) -> Header {
+    let h = Header {}
+    if key {
+        s = Lasting {}
+        h.colour_space = b.literal(d, 1)
+        // Whether samples need no clamping: decoding clamps in any case, which changes nothing where it is not needed.
+        let _ = b.literal(d, 1)
+    }
+    read_segments(mut h, mut s, mut b, d)
+    h.simple = b.flag(d)
+    h.level = b.literal(d, 6).to_i64()
+    h.sharpness = b.literal(d, 3).to_i64()
+    s.adjusted = b.flag(d)
+    if s.adjusted && b.flag(d) {
+        for i in 0..4 { if b.flag(d) { s.by_frame[i] = b.signed(d, 6) } }
+        for i in 0..4 { if b.flag(d) { s.by_mode[i] = b.signed(d, 6) } }
+    }
+    h.parts = 1 << b.literal(d, 2)
+    let q = b.literal(d, 7).to_i64()
+    let more: [i64; 5] = [0; 5]
+    for i in 0..5 { more[i] = b.maybe(d, 4) }
+    for i in 0..4 {
+        h.steps[i] = webp.steps_of(if !s.segments { q } else if s.absolute { s.segment_q[i] } else { q + s.segment_q[i] }, more)
+    }
+    if !key {
+        h.new_golden = b.flag(d)
+        h.new_altref = b.flag(d)
+        if !h.new_golden { h.copy_golden = b.literal(d, 2) }
+        if !h.new_altref { h.copy_altref = b.literal(d, 2) }
+        h.golden_back = b.flag(d)
+        h.altref_back = b.flag(d)
+    }
+    h.keep = b.flag(d)
+    kept = s.probs
+    if !key { h.new_last = b.flag(d) }
+    for i in 0..1056u64 { if b.bit(d, webp.UPDATE_PROBS[i]) { s.probs.coefficients[i] = probability(mut b, d) } }
+    h.skips = b.flag(d)
+    if h.skips { h.skip_prob = probability(mut b, d) }
+    if !key {
+        h.intra_prob = probability(mut b, d)
+        h.last_prob = probability(mut b, d)
+        h.golden_prob = probability(mut b, d)
+        if b.flag(d) { for i in 0..4 { s.probs.y_mode[i] = probability(mut b, d) } }
+        if b.flag(d) { for i in 0..3 { s.probs.uv_mode[i] = probability(mut b, d) } }
+        for c in 0..2u64 {
+            for i in 0..19u64 {
+                if !b.bit(d, VECTOR_UPDATE_PROBS[c][i]) { continue }
+                let v = b.literal(d, 7).to_u8()
+                s.probs.vectors[c][i] = if v > 0 { v * 2 } else { 1 }
+            }
+        }
+    }
+    h
+}
