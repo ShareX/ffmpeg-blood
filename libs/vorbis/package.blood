@@ -8,6 +8,7 @@ Package {
         Dep { name: "mkv", caps: [.Fs, .Stdio, .Env, .Scheduler] },
         Dep { name: "mp4", caps: [.Fs, .Stdio, .Env, .Scheduler] },
         Dep { name: "opus", caps: [.Fs, .Stdio, .Env, .Scheduler] },
-        Dep { name: "resample", caps: [.Fs, .Stdio, .Env] },
+        // FORK PATCH: #22. resample asks for the scheduler, so the edge has to allow it.
+        Dep { name: "resample", caps: [.Fs, .Stdio, .Env, .Scheduler] },
     ]
 }
