@@ -400,7 +400,11 @@ pub fn Stream.push(mut s: Stream, samples: [f32]) -> std.bytes.Bytes fails { Bad
     let more = samples.len() / n
     if s.total + more > 48000 * 100000 { fail Bad { why: "more than 27 hours of sound" } }
     for c in 0..n {
-        for i in 0..more { s.held[c].push(std.f32.min(std.f32.max(samples[i * n + c], -4.0), 4.0) * 32768.0) }
+        for i in 0..more {
+            let x = samples[i * n + c]
+            // What is no number or without end is silence, as in a WAV file.
+            s.held[c].push(if x.abs() <= std.f32.MAX { std.f32.clamp(x, -4.0, 4.0) * 32768.0 } else { 0.0 })
+        }
     }
     s.total += more
     let out = s.head()
