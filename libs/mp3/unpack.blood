@@ -107,6 +107,14 @@ priv fn decode_block(j: Job, t: Tools, input: std.os.Fd, k: u64, mut w: Worker) 
 
 /// Decodes all blocks and writes them to their places. Returns how many granules could not be read.
 pub fn unpack(j: Job, t: Tools, input: std.os.Fd, output: std.os.Fd, mut workers: Vec<Worker>) -> u64 needs { std.sys.Fs, std.tasks.Tasks } fails { Bad } {
+    let never = std.sync.Atomic.new(false)
+    // The flag is never set, so there is always an answer.
+    unpack_unless(j, t, input, output, mut workers, never)? ?? 0
+}
+
+/// Like [[unpack]], but stops between blocks soon after `stop` is set. Returns `.None` when it stopped early; what was written stays in `output`.
+/// FORK PATCH: #18
+pub fn unpack_unless(j: Job, t: Tools, input: std.os.Fd, output: std.os.Fd, mut workers: Vec<Worker>, stop: std.sync.Atomic<bool>) -> Option<u64> needs { std.sys.Fs, std.tasks.Tasks } fails { Bad } {
     let blocks = (j.x.frames.len() + j.block - 1) / j.block
     let next = std.sync.Atomic.new(0u64)
     let frame = j.channels * j.kind.bytes()
@@ -114,7 +122,7 @@ pub fn unpack(j: Job, t: Tools, input: std.os.Fd, output: std.os.Fd, mut workers
     std.tasks.par_for_chunks_mut(mut workers, 1) { _, w =>
         loop {
             let k = next.fetch_add(1, .Relaxed)
-            if k >= blocks { break }
+            if k >= blocks || stop.load(.Relaxed) { break }
             // The samples of this block, counted from the first one that is wanted.
             let first = k * per
             let last = first + per
@@ -133,5 +141,6 @@ pub fn unpack(j: Job, t: Tools, input: std.os.Fd, output: std.os.Fd, mut workers
         if w.fault is .Some(why) { fail Bad { why: why.clone() } }
         lost += w.d.lost
     }
-    lost
+    if stop.load(.Relaxed) { return .None }
+    .Some(lost)
 }

@@ -1,0 +1,7 @@
+/// ShareX only, not for upstream: the calls for sound that a file converter makes. Each writes raw samples, knows the length before it decodes, refuses more
+/// than `most` samples of each channel, and gives `.None` when `stop` ended it.
+namespace trial
+
+/// What a sound reader gave: raw samples, without a header.
+@derive(Copy)
+pub struct Sound { pub rate: u64, pub channels: u64, pub samples: u64 }

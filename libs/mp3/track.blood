@@ -1,0 +1,29 @@
+/// ShareX only: an MP3 file as raw samples, for a program that calls this package. [[open_track]] tells how long the sound is before anything is decoded.
+/// FORK PATCH: #18
+namespace mp3
+
+pub struct Track {
+    pub rate: u64
+    pub channels: u64
+    /// Samples of each channel that [[Track.decode_unless]] will give: exact, not a guess.
+    pub samples: u64
+    priv x: Index
+}
+
+/// Reads the whole file once and lists its frames; nothing is decoded.
+pub fn open_track(input: std.os.Fd) -> Track needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let x = find_frames(input)?
+    let all = x.frames.len() * x.first.granules() * 576
+    let samples = if all > x.skip + x.drop { all - x.skip - x.drop } else { 0 }
+    Track { rate: x.first.rate(), channels: x.channels, samples, x: move x }
+}
+
+/// Writes the samples, interleaved and without a header, to `output` from byte `out_at` on: `samples * channels * kind.bytes()` bytes.
+/// `input` is the file that was given to [[open_track]]. Returns how many granules could not be read, or `.None` when `stop` ended it early.
+pub fn Track.decode_unless(move t: Track, input: std.os.Fd, output: std.os.Fd, out_at: u64, kind: Kind, threads: u64, stop: std.sync.Atomic<bool>) -> Option<u64> needs { std.sys.Fs, std.tasks.Tasks } fails { Bad } {
+    let Track { channels, samples, x, .. } = move t
+    let j = Job { x: move x, block: USUAL_BLOCK, kind, channels, out_at, total: samples }
+    let workers: Vec<Worker> = []
+    for _ in 0..std.num.clamp(threads, 1, j.x.frames.len() / USUAL_BLOCK + 1) { workers.push(Worker.new()) }
+    unpack_unless(j, Tools.new(), input, output, mut workers, stop)?
+}
