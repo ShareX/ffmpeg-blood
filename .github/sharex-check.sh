@@ -14,12 +14,9 @@ trap 'rm -rf "$project"' EXIT
 rev="$(git rev-parse HEAD)"
 caps="[.Env, .Fs, .Scheduler, .Stdio]"
 {
-  printf 'Package {\n    name: "consumer"\n    src: "."\n    caps: [.Env, .Fs, .Scheduler, .Stdio, .Process]\n    deps: [\n'
+  printf 'Package {\n    name: "consumer"\n    src: "."\n    caps: %s\n    deps: [\n' "$caps"
   for p in mp4 mkv h264 hevc vp9 av1 h264enc hevcenc vp9enc av1enc aac opus mp3 gif webp frames scale resample hls; do
-    mine="$caps"
-    # The manifests of these two ask for .Process as well.
-    case "$p" in hevcenc|av1enc) mine="[.Env, .Fs, .Scheduler, .Stdio, .Process]" ;; esac
-    printf '        Dep { name: "%s", caps: %s, source: .Git { url: "file://%s", rev: "%s", path: "libs/%s" } }\n' "$p" "$mine" "$root" "$rev" "$p"
+    printf '        Dep { name: "%s", caps: %s, source: .Git { url: "file://%s", rev: "%s", path: "libs/%s" } }\n' "$p" "$caps" "$root" "$rev" "$p"
   done
   printf '    ]\n    grants: [\n        Grant { via: ["mkv", "subs"], caps: %s }\n        Grant { via: ["aac", "loud"], caps: %s }\n    ]\n}\n' "$caps" "$caps"
 } > "$project/package.blood"

@@ -8,9 +8,9 @@ Package {
     entry: "trial.main"
     deps: [
         Dep { name: "h264enc", caps: [.Fs, .Stdio, .Env, .Scheduler] }
-        Dep { name: "hevcenc", caps: [.Fs, .Stdio, .Env, .Scheduler, .Process] }
+        Dep { name: "hevcenc", caps: [.Fs, .Stdio, .Env, .Scheduler] }
         Dep { name: "vp9enc", caps: [.Fs, .Stdio, .Env, .Scheduler] }
-        Dep { name: "av1enc", caps: [.Fs, .Stdio, .Env, .Scheduler, .Process] }
+        Dep { name: "av1enc", caps: [.Fs, .Stdio, .Env, .Scheduler] }
         Dep { name: "gif", caps: [.Fs, .Stdio, .Env, .Scheduler] }
         Dep { name: "webp", caps: [.Fs, .Stdio, .Env, .Scheduler] }
         Dep { name: "aac", caps: [.Fs, .Stdio, .Env, .Scheduler] }

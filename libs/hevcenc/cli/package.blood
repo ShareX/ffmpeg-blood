@@ -3,7 +3,7 @@ Package {
     name: "hevcenc.cli"
     entry: "hevcenc.cli.main"
     deps: [
-        Dep { name: "hevcenc", caps: [.Fs, .Stdio, .Env, .Scheduler, .Process] }
+        Dep { name: "hevcenc", caps: [.Fs, .Stdio, .Env, .Scheduler] }
     ]
     caps: [.Fs, .Stdio, .Env, .Scheduler, .Process]
 }
