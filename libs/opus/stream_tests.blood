@@ -65,3 +65,17 @@ test "stream: samples handed in give the file of the command, also when stopped 
         }
     }
 }
+
+test "stream: a piece that ends just before a part does gives the same bytes as small pieces" {
+    let x = stream_sound(470000, 2)
+    let whole = hand_in(Stream.new(2, 96000)?, x)?
+    // A part is 230400 samples; the decoder's delay is 120.
+    for first in [230280u64, 230281, 230350, 230399, 230400, 230401, 460750] {
+        let s = Stream.new(2, 96000)?
+        let out: Vec<u8> = []
+        out.push_bytes(s.push(x.view_of()[0..first * 2])?.view_of())
+        out.push_bytes(s.push(x.view_of()[first * 2..x.len()])?.view_of())
+        out.push_bytes(s.finish()?.view_of())
+        assert out == whole
+    }
+}

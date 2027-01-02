@@ -404,8 +404,8 @@ pub fn Stream.push(mut s: Stream, samples: [f32]) -> std.bytes.Bytes fails { Bad
     }
     s.total += more
     let out = s.head()
-    // A part is not the last one when a frame follows it.
-    while s.total + DELAY > (s.next + 1) * PART * FRAME { s.part(std.u64.MAX / 4, mut out)? }
+    // Only a part whose samples are all here: a frame more may follow for the decoder's delay while its last samples are still to come.
+    while s.total >= (s.next + 1) * PART * FRAME { s.part(std.u64.MAX / 4, mut out)? }
     move out
 }
 
