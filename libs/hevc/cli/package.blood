@@ -1,4 +1,4 @@
-// FORK PATCH: #2. The command is a package of its own, so that a project that fetches the library does not check it.
+// The command is a package of its own, so that a project that fetches the library does not check it.
 Package {
     name: "hevc.cli"
     entry: "hevc.cli.main"

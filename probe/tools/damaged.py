@@ -6,7 +6,9 @@ One to four bytes, bits or whole fields are changed. Standard output and the exi
 import collections, os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 tool, count, seed, files = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4:]
-REAL = os.environ.get("FFPROBE", "/usr/bin/ffprobe")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../dropin/tools"))
+import ffmpeg_reference
+_, REAL = ffmpeg_reference.pair()
 room = tempfile.mkdtemp(prefix="damaged")
 
 

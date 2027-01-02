@@ -16,7 +16,7 @@ import tempfile
 import zipfile
 
 FILES = ("smear", "everyday.txt", "named.txt", "everyday.py", "compare.py",
-         "compat_check.py", "media.py", "format_matrix.py", "everyday_report.py")
+         "compat_check.py", "media.py", "format_matrix.py", "everyday_report.py", "ffmpeg_reference.py")
 RESULTS = ("run", "installed", "standalone", "preferred", "checked", "timing", "compare", "matrix")
 
 

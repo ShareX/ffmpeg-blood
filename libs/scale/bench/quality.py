@@ -4,6 +4,7 @@ Three frames per clip (first, middle, last). Every number is the PSNR over all p
 the first plane."""
 import json, os, subprocess, sys, tempfile
 from concurrent.futures import ProcessPoolExecutor
+from commands import VERSION, ffmpeg_path
 from exact import *
 from media import CLIPS, JOBS
 
@@ -11,8 +12,9 @@ BB, M, OUT = os.path.abspath(sys.argv[1]), sys.argv[2], sys.argv[3]
 
 
 def ffmpeg(fmt, a, b, vf, src):
-    cmd = f"ffmpeg -v error -nostdin -f rawvideo -pix_fmt {fmt} -s {a[0]}x{a[1]} -i {src} -vf {vf} -f rawvideo -pix_fmt {fmt} -"
-    return subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, check=True).stdout
+    cmd = [ffmpeg_path(), "-v", "error", "-nostdin", "-f", "rawvideo", "-pix_fmt", fmt, "-s",
+           f"{a[0]}x{a[1]}", "-i", src, "-vf", vf, "-f", "rawvideo", "-pix_fmt", fmt, "-"]
+    return subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout
 
 
 def filters(fmt, b, name):
@@ -47,7 +49,7 @@ def job(x):
         t.flush()
         made = {k: ffmpeg(fmt, a, b, v, t.name) for k, v in filters(fmt, b, name).items()}
         made["bbscale"] = subprocess.run([BB, "--in-size", f"{a[0]}x{a[1]}", "--size", f"{b[0]}x{b[1]}", "--format", fmt, "--filter", name, t.name, "-o", "-"], stdout=subprocess.PIPE, check=True).stdout
-    row = dict(format=fmt, clip=clip, a=a, b=b, filter=name, use=CLIPS[clip][0], results={})
+    row = dict(ffmpeg_version=VERSION, format=fmt, clip=clip, a=a, b=b, filter=name, use=CLIPS[clip][0], results={})
     m = frame_bytes(fmt, *b)
     for k, v in list(made.items()) + [("rounded", None)]:
         se, count, ss = np.zeros(3), np.zeros(3), []
@@ -66,6 +68,7 @@ def label(x):
 
 
 if __name__ == "__main__":
+    ffmpeg_path()
     todo = [(fmt, c, a, b, f) for fmt, a, b, names in JOBS for c in names for f in FILTERS]
     todo = [x for x in todo if all(w in label(x).split() for w in sys.argv[4:])]
     with ProcessPoolExecutor(4) as pool:

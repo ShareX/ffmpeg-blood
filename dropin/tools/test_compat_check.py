@@ -1,13 +1,13 @@
 """Run from the repository root with python3 dropin/tools/test_compat_check.py."""
 import argparse
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import compat_check as compat
+import ffmpeg_reference
 
 
 class Checks(unittest.TestCase):
@@ -72,25 +72,28 @@ class Checks(unittest.TestCase):
             compat.compare(None, 18, ref, ref, ())
 
 
-@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs FFmpeg")
 class MediaChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ffmpeg, cls.ffprobe = ffmpeg_reference.pair()
+
     def test_lossless_crop_against_filtered_source(self):
         with tempfile.TemporaryDirectory() as folder:
-            args = argparse.Namespace(media=Path(folder), ffmpeg="ffmpeg", ffprobe="ffprobe")
-            compat.output(["ffmpeg", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=5:d=1",
+            args = argparse.Namespace(media=Path(folder), ffmpeg=self.ffmpeg, ffprobe=self.ffprobe)
+            compat.output([self.ffmpeg, "-f", "lavfi", "-i", "testsrc2=s=160x90:r=5:d=1",
                            "in.y4m"], args.media)
             words = "-y -i in.y4m -vf crop=120:60:4:8 out.y4m".split()
-            compat.output(["ffmpeg", *words], args.media)
+            compat.output([self.ffmpeg, *words], args.media)
             metrics = compat.inspect_media(args, 55, words, args.media / "out.y4m")
             self.assertEqual(metrics["compared_frames"], 5)
             self.assertEqual(metrics["ssim"], 1.0)
 
     def test_decoded_counts_and_unrelated_signal(self):
         with tempfile.TemporaryDirectory() as folder:
-            args = argparse.Namespace(media=Path(folder), ffmpeg="ffmpeg", ffprobe="ffprobe")
+            args = argparse.Namespace(media=Path(folder), ffmpeg=self.ffmpeg, ffprobe=self.ffprobe)
             paths = [args.media / name for name in ("a.wav", "b.wav")]
             for path, hz in zip(paths, (440, 880)):
-                compat.output(["ffmpeg", "-f", "lavfi", "-i", f"sine=f={hz}:r=48000:d=1", "-ac", "2", path])
+                compat.output([self.ffmpeg, "-f", "lavfi", "-i", f"sine=f={hz}:r=48000:d=1", "-ac", "2", path])
             a, b = [compat.inspect_media(args, 23, [], path) for path in paths]
             self.assertEqual(a["samples"], 48000)
             self.assertEqual(len(a["rms_db"]), 2)

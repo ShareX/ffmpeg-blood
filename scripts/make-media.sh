@@ -4,8 +4,7 @@
 # Every step is a separate run, so that no single one takes much longer than a
 # minute. The six 10 s segments are joined without re-encoding.
 set -e
-FF=${FF:-$HOME/smear/tools/ff2/bin/ffmpeg}   # lavfi sources, zscale, libx264
-X265=${X265:-/opt/homebrew/bin/ffmpeg}         # has libx265
+source "${0:A:h}/reference.zsh"
 M=${MEDIA:-$HOME/smear/media}
 mkdir -p $M/seg
 picture() { # start frame: test pattern with moving colour fields, scrolling, film-like noise

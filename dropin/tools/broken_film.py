@@ -3,6 +3,7 @@
 
 broken_film.py SMEAR FILM... [--runs N]     each film N times (20), with other bytes changed behind the first quarter of the file
 """
+import ffmpeg_reference
 import argparse, os, random, re, subprocess, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
@@ -11,7 +12,7 @@ p.add_argument("tool")
 p.add_argument("films", nargs="+")
 p.add_argument("--runs", type=int, default=20)
 a = p.parse_args()
-FF = os.environ.get("FFMPEG", "/usr/bin/ffmpeg")
+FF = ffmpeg_reference.pair()[0]
 ENV = {**os.environ, "SMEAR_SAY": "1", "SMEAR_USE": "ours"}
 
 

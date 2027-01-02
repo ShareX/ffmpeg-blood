@@ -13,13 +13,13 @@ says for each who did it, and lists every difference:
 
 A difference is only let pass when it has a name in NAMED below; docs/dropin.md says what stands behind each name.
 """
+import ffmpeg_reference
 import argparse, collections, difflib, itertools, json, os, re, shlex, shutil, struct, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from PIL import Image
 
-FF = os.environ.get("FFMPEG", "/usr/bin/ffmpeg")
-PROBE = os.environ.get("FFPROBE", "ffprobe")
+FF, PROBE = ffmpeg_reference.pair()
 TIME = 0.00151          # seconds: a file made by ffmpeg has edits in whole milliseconds
 STREAM = ["codec_name", "codec_type", "width", "height", "pix_fmt", "sample_aspect_ratio", "display_aspect_ratio", "sample_rate", "channels", "sample_fmt",
           "bits_per_raw_sample", "r_frame_rate", "avg_frame_rate", "color_range", "color_space", "color_transfer", "color_primaries", "field_order", "profile"]

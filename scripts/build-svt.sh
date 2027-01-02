@@ -1,7 +1,8 @@
 #!/bin/zsh
 # Builds an ffmpeg with SVT-AV1 in ~/smear/tools/ff3.
-# The sources of ffmpeg 9.0.2 are already in tools/src; SVT-AV1 and CMake are fetched. Nothing is installed.
+# This explicit build uses the checksum-pinned FFmpeg release from the CLI tests.
 set -e
+tools=${0:A:h}/../dropin/tools
 T=$HOME/smear/tools
 P=$T/ff3
 S=$T/src/svt
@@ -24,8 +25,20 @@ cd $S
   cmake/CMake.app/Contents/bin/cmake --build obj -j 8
   cmake/CMake.app/Contents/bin/cmake --install obj
 }
-[ -d ffmpeg ] || { rsync -a --exclude '*.o' --exclude '*.a' --exclude '*.d' $T/src/ffmpeg-9.0.2/ ffmpeg; make -C ffmpeg distclean > /dev/null 2>&1 || true; }
-cd ffmpeg
+# A fresh directory prevents a previous build's sources from overriding a new pin.
+work=$(mktemp -d "$S/ffmpeg.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+PYTHONPATH="$tools" python3 - <<'PYTHON'
+from pathlib import Path
+import subprocess
+import ffmpeg_reference as ref
+
+archive = Path("source.tar.xz")
+subprocess.run(["curl", "-fsSL", "--retry", "3", "--proto", "=https", "-o", archive, ref.SOURCE], check=True)
+ref.check_source(archive)
+PYTHON
+tar -xf source.tar.xz --strip-components 1
 # in a shell without a profile Homebrew's pkg-config is not on the PATH
 PC=${PKG_CONFIG:-$(command -v pkg-config || command -v pkgconf || echo /opt/homebrew/bin/pkg-config)}
 PKG_CONFIG_PATH=$P/lib/pkgconfig:$T/ff2/lib/pkgconfig:/opt/homebrew/lib/pkgconfig ./configure --prefix=$P --cc=clang --pkg-config=$PC \

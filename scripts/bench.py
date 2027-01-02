@@ -12,13 +12,15 @@ warm-up. Before each command: mains power, no thermal warning, load below 3.
 """
 import ctypes, json, os, re, shlex, statistics, subprocess, sys, time
 
+from bench_reference import alternate, ref
+
 ROOT = os.path.expanduser("~/smear")
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SDR, HDR, LOGO = (f"{ROOT}/media/{f}" for f in ("sdr.mp4", "hdr.mp4", "logo.png"))
 OUT = f"{ROOT}/out"
-LOG = os.environ.get("BENCH_LOG", f"{OUT}/bench.jsonl")
-FF = f"{ROOT}/tools/ff2/bin/ffmpeg"      # 9.0.2 with drawtext, zscale, OpenCL
-BREW = "/opt/homebrew/bin/ffmpeg"        # 9.0.2 as installed
+LOG = os.environ.get("BENCH_LOG", f"{OUT}/bench-{ref.VERSION}.jsonl")
+FF, PROBE = ref.pair()
+BREW = os.environ.get("FFMPEG_BREW", "/opt/homebrew/bin/ffmpeg")
 OURS = f"{REPO}/build/smear"
 
 HW = "-hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld".split()
@@ -137,14 +139,22 @@ def wait_calm():
     return round(time.time() - started, 1)
 
 
+def command(name):
+    args = CMD[name]
+    if name.endswith("_brew"):
+        return [alternate(BREW), *args[1:]]
+    return args
+
+
 def run(name, round_no, label):
+    args = command(name)
     target = f"{OUT}/{label}.mp4"
     waited, load, therm = wait_calm(), os.getloadavg()[0], sh("pmset", "-g", "therm")
     busy, t = busy_seconds(), time.monotonic()
-    p = subprocess.run(["/usr/bin/time", "-l", *CMD[name], target], capture_output=True, text=True)
+    p = subprocess.run(["/usr/bin/time", "-l", *args, target], capture_output=True, text=True)
     wall, busy = time.monotonic() - t, busy_seconds() - busy
     err = p.stderr
-    row = dict(name=name, label=label, round=round_no, rc=p.returncode, wall=round(wall, 3),
+    row = dict(ffmpeg_version=ref.VERSION, name=name, label=label, round=round_no, rc=p.returncode, wall=round(wall, 3),
                cpu=sum(float(re.search(rf"([\d.]+) {k}", err)[1]) for k in ("user", "sys")),
                machine_cpu=round(busy, 2),
                footprint=int(re.search(r"(\d+)\s+peak memory footprint", err)[1]),
@@ -164,6 +174,8 @@ def run(name, round_no, label):
 
 def show():
     rows = [json.loads(l) for l in open(LOG)]
+    if any(row.get("ffmpeg_version") != ref.VERSION for row in rows):
+        sys.exit(f"Expected an FFmpeg {ref.VERSION} benchmark log")
     med = {}
     for label in sorted({r["label"] for r in rows}):
         rs = [r for r in rows if r["label"] == label and r["round"] > 0]
@@ -183,8 +195,9 @@ def show():
 
 
 if __name__ == "__main__":
-    os.makedirs(OUT, exist_ok=True)
     what = sys.argv[1] if len(sys.argv) > 1 else ""
+    if what in ("round", "candidates", "references"):
+        os.makedirs(OUT, exist_ok=True)
     if what == "round":
         names, r = SETS[sys.argv[2]], int(sys.argv[3])
         order = [(k, names[k]) for k in range(3)]
@@ -196,14 +209,14 @@ if __name__ == "__main__":
     elif what == "references":
         for n in sys.argv[2:] or "234":
             for who, name in zip(("ours", "A", "B"), SETS[n]):
-                cmd = ["200M" if a == "8M" else "4" if a == "23" else a for a in CMD[name]]
+                cmd = ["200M" if a == "8M" else "4" if a == "23" else a for a in command(name)]
                 if who == "ours":
                     cmd[1:1] = ["--bitrate", "200M"]
                 subprocess.run([*cmd, f"{OUT}/ref{n}-{who}.mp4"], check=True)
     elif what == "commands":
         for n, names in SETS.items():
             for who, name in zip(("ours", "A", "B"), names):
-                print(f"# job {n}, {who}\n{shlex.join([*CMD[name], 'out.mp4'])}".replace(ROOT, "~/smear"))
+                print(f"# job {n}, {who}\n{shlex.join([*command(name), 'out.mp4'])}".replace(ROOT, "~/smear"))
     elif what == "show":
         show()
     else:

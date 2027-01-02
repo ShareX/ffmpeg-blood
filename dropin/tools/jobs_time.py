@@ -6,6 +6,7 @@ jobs_time.py SMEAR MEDIA LIST OUT.json [--runs 7] [--only TEXT]
 LIST has lines `name | command` as behind the word ffmpeg, and lines `way: options` with what to try in front of the first -i for ffmpeg. The programs take turns, and the one that begins
 changes. MEDIA is linked into a folder in memory; its files were read before. Nothing else may run.
 """
+import ffmpeg_reference
 import argparse, json, os, shlex, statistics, subprocess, tempfile, time
 
 p = argparse.ArgumentParser()
@@ -16,7 +17,7 @@ p.add_argument("out")
 p.add_argument("--runs", type=int, default=7)
 p.add_argument("--only", default="")
 a = p.parse_args()
-FF = os.environ.get("FFMPEG", "/usr/bin/ffmpeg")
+FF = ffmpeg_reference.pair()[0]
 lines = [l.strip() for l in open(a.list) if l.strip() and not l.startswith("#")]
 ways = [""] + [l[4:].strip() for l in lines if l.startswith("way:")]
 out = json.load(open(a.out)) if os.path.exists(a.out) else {}

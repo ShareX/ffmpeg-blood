@@ -186,7 +186,7 @@ fn locate(s: Setting, purpose: Lookup) -> Option<(str, Layout)> needs { std.sys.
     }
     let path = std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin"
     for folder in path.split(dropin.system.BETWEEN) {
-        let name = dropin.system.program_in(folder, "ffprobe")
+        let .Some(name) = dropin.system.program_in(folder, "ffprobe") else { continue }
         if candidate(name, own, purpose) is .Some(layout) { return .Some((move name, layout)) }
     }
     .None

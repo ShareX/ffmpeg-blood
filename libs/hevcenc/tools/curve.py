@@ -15,7 +15,12 @@ import re
 import statistics
 import subprocess
 import time
+import sys
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "dropin" / "tools"))
+import ffmpeg_reference
 
 WORK = "/dev/shm/bbhevcenc-curve"
 POINTS = {"x265": [20, 24, 28, 33], "x264": [18, 22, 26, 31], "svt": [24, 28, 32, 37], "bb": [22, 26, 30, 35]}
@@ -118,10 +123,11 @@ def main():
     a.add_argument("--again", action="store_true")
     a.add_argument("--quiet", action="store_true")
     a.add_argument("--side", type=int, default=1, help="how many encodes at once; more than 1 makes the times worthless")
-    a.add_argument("--ffmpeg", default=os.path.expanduser("~/work/ff/bin/ffmpeg"))
+    a.add_argument("--ffmpeg")
     a.add_argument("--tool", default=os.path.expanduser("~/work/bbhevcenc"))
     a.add_argument("--svt", default=os.path.expanduser("~/work/svt/SVT-HEVC-1.5.1/Bin/Release/SvtHevcEncApp"))
     o = a.parse_args()
+    o.ffmpeg, _ = ffmpeg_reference.pair(o.ffmpeg)
     o.points = [int(x) for x in o.points.split(",") if x]
     done = json.load(open(o.result)) if os.path.exists(o.result) else {}
     work = "%s-%d" % (WORK, os.getpid())

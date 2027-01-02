@@ -4,8 +4,10 @@
 For each command /bin/true stands for ffmpeg, so what is left is the time that smear takes to decide, against /bin/true alone. The commands are of the kind that is refused late, after
 the input was looked at. LONG has film.mp4 (2 hours) and song.mp3 (1 hour). In addition a whole command with ffmpeg itself, in turns.
 """
+import ffmpeg_reference
 import os, statistics, subprocess, sys, time
 
+FF = ffmpeg_reference.pair()[0]
 tool, media, long = sys.argv[1:4]
 runs = int(sys.argv[5]) if len(sys.argv) > 5 else 21
 S, L = os.path.join(media, ""), os.path.join(long, "")
@@ -44,7 +46,6 @@ for c in CASES:
     who = subprocess.run([tool, *c], env={**env, "SMEAR_SAY": "1"}, capture_output=True, text=True, stdin=subprocess.DEVNULL).stderr.strip().split("\n")[-1]
     print(f"{d:6.2f} ms ({min(x):.2f} to {max(x):.2f}, /bin/true {statistics.median(y):.2f})  {' '.join(os.path.basename(w) if '/' in w else w for w in c)}  -> {who.removeprefix('smear: ')[:102]}")
 print(f"worst {worst:.2f} ms")
-FF = "/usr/bin/ffmpeg"
 x, y = [], []
 for _ in range(runs + 1):
     x.append(once([tool, "-version"], {**os.environ, "SMEAR_FFMPEG": FF}))

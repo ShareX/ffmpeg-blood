@@ -1,4 +1,67 @@
-# Check the 23 remaining everyday commands
+# Test and benchmark against FFmpeg 9.1
+
+The [reference helper](ffmpeg_reference.py) pins the release and the SHA-256
+of its source archive. Only `build` downloads anything. It installs the two
+programs in `build/ffmpeg-9.1/bin` inside the checkout. This does not install
+or update system packages, change the CLI fallback, or bundle FFmpeg with Smear.
+
+On Ubuntu 24.04, install the development packages in the
+[Linux test workflow](../../.github/workflows/test.yml) along with a C compiler,
+Make, curl, xz and Python 3. On macOS, use the Command Line Tools, Python 3 and
+the following Homebrew dependencies.
+
+```sh
+brew install pkgconf x264 x265 opus lame libvpx webp libass fontconfig freetype harfbuzz fribidi
+```
+
+```sh
+python3 dropin/tools/ffmpeg_reference.py build
+python3 dropin/tools/ffmpeg_reference.py check
+python3 dropin/tools/ffmpeg_reference.py run python3 dropin/tools/sequence.py build/smear
+```
+
+The helper checks explicit paths first, then `FFMPEG` and `FFPROBE`, the
+local build, and finally `PATH`. It stops on a version mismatch. Use `run`
+for individual scripts that invoke `ffmpeg` or `ffprobe` by name. An optional
+VMAF run with `clip_quality.py` needs a 9.1 build with `--enable-libvmaf`.
+The standalone Mac scripts check the same release, including alternate
+`FF`, `X265`, `FFMPEG_BREW` and `FFMPEG_SVT` builds. Some specialized
+experiments require extra build options, such as VideoToolbox, OpenCL,
+SVT-AV1, or libzimg for `zscale`. Select a 9.1 build with those features.
+The probe layout check and the HEVC opponent search retain explicit
+`--reference` and `--old` options for historical compatibility checks.
+
+The optional NVIDIA kits need a separate static Linux build. Their
+[archive and SHA-256](../../libs/nvidia/ffmpeg-archive.sh) are pinned to
+a dated 9.1-series build. The CPU matrix uses the upstream release above.
+
+External codec libraries may differ between machines. Save each tool’s
+`-version` output alongside results.
+
+To change the release, verify the [upstream signature](https://ffmpeg.org/download.html#verify),
+edit `VERSION` and `SHA256` together in the helper, and update these instructions.
+Rerun the full comparison in a new directory. CI keys its cache on the build
+recipe. Check the separate GPU archive when updating the release. No job
+follows a release feed or a moving FFmpeg branch.
+
+## Run the conversion matrix
+
+Build Smear in release mode. Install NumPy and Pillow for the image and
+audio comparisons in your Python environment. Use fresh input and result
+directories. Both reports take the same executable, inputs and trial count.
+
+```sh
+python3 dropin/tools/media.py synthetic media
+python3 dropin/tools/everyday_report.py build/smear media build/results --runs 6
+python3 dropin/tools/format_matrix.py build/smear media build/results/matrix.json --runs 6
+```
+
+The 60-command suite supplies 31 cells. The matrix runner measures another
+70 and records why 10 combinations do not apply. A handoff to FFmpeg has
+no timing ratio. Inspect output differences before citing a speedup.
+Use `--resume` with unchanged programs, scripts, inputs and trial count.
+
+## Check the 23 commands with detailed output tests
 
 Use a disposable set of [everyday inputs](media.py) with audible sound in each channel.
 Run from the repository root, supplying paths to the wrapper, input directory and JSON report.
@@ -15,8 +78,8 @@ python3 dropin/tools/test_compat_check.py
 
 Case numbers count non-comment commands in [everyday.txt](everyday.txt) starting at 1.
 Omit `--cases` for all 23. Use `--ffmpeg PATH` and `--ffprobe PATH` to select real binaries,
-especially if the installed FFmpeg lacks WebP, drawtext or subtitles. Use a recent build with
-astats and SSIM. The script clears inherited `SMEAR_*` settings. Only `--ours` enables
+including when the installed FFmpeg lacks WebP, drawtext or subtitles. Both
+tools must match the pinned release. The script clears inherited `SMEAR_*` settings. Only `--ours` enables
 `SMEAR_USE=ours`. By default smear sees an empty directory on PATH and cannot
 invoke FFmpeg. Add `--installed` to set `SMEAR_FFMPEG` to the reference binary and
 test routing with it available. Both modes require the native trace on every invocation.

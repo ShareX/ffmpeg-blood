@@ -6,6 +6,7 @@ time   both programs in turn, after one run to warm up: wall time, processor tim
 --standalone hides external FFmpeg from smear, including during timing. --installed runs actual fallbacks during the initial check.
 --level puts `-v LEVEL` in front of each command: without it both programs describe input and output on standard error.
 """
+import ffmpeg_reference
 import argparse, json, os, re, shlex, shutil, statistics, subprocess, sys, tempfile, time
 
 p = argparse.ArgumentParser()
@@ -17,11 +18,7 @@ mode.add_argument("--installed", action="store_true")
 a = p.parse_args()
 if a.what == "time" and a.runs < 1:
     p.error("--runs must be positive")
-FF = shutil.which(os.environ.get("FFMPEG") or "ffmpeg")
-if (a.what == "time" or a.installed) and not FF:
-    p.error("need ffmpeg on PATH or FFMPEG set to its path")
-if FF:
-    FF = os.path.abspath(FF)
+FF = ffmpeg_reference.pair()[0] if a.what == "time" or a.installed else None
 a.tool = os.path.abspath(a.tool if os.path.isfile(a.tool) else shutil.which(a.tool) or a.tool)
 standin = shutil.which("true")
 if not standin and not (a.standalone or a.installed):

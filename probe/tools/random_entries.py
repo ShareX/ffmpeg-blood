@@ -3,7 +3,9 @@
 import collections, os, random, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 tool, count, seed, files = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4:]
-REAL = os.environ.get("FFPROBE", "/usr/bin/ffprobe")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../dropin/tools"))
+import ffmpeg_reference
+_, REAL = ffmpeg_reference.pair()
 E = {
     "stream": "index codec_name codec_long_name profile codec_type codec_tag_string codec_tag width height coded_width coded_height has_b_frames sample_aspect_ratio display_aspect_ratio pix_fmt level color_range color_space chroma_location field_order refs is_avc nal_length_size sample_fmt sample_rate channels channel_layout bits_per_sample initial_padding id r_frame_rate avg_frame_rate time_base start_pts start_time duration_ts duration bit_rate max_bit_rate bits_per_raw_sample nb_frames nb_read_packets extradata_size nosuch".split(),
     "stream_tags": "language title handler_name encoder ENCODER DURATION creation_time nosuch".split(), "stream_disposition": "default forced attached_pic dub nosuch".split(),

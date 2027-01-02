@@ -1,9 +1,10 @@
 #!/bin/zsh
 # Makes the inputs for scripts/mac-tools.py with the ffmpeg of the Mac. Usage: mac-media.sh gif|sound|big|parts|film DIR
-# In groups, so that not all of them (6 GB) have to be there at once. Needs ffmpeg with x264 on PATH; "sound" also lame.
+# In groups, so that not all of them (6 GB) have to be there at once. Needs the pinned ffmpeg with x264; "sound" also lame.
 set -e
+source "${0:A:h}/reference.zsh"
 what=$1; cd $2
-FF=(ffmpeg -hide_banner -loglevel error -nostdin -y)
+FF=("$FF" -hide_banner -loglevel error -nostdin -y)
 here=${0:A:h}/..
 case $what in
 gif)    # the clips of the GIF report, with a font that is here

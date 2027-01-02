@@ -6,6 +6,7 @@ decoders_time.py SMEAR FOLDER OUT.json [--runs 7] [--only TEXT] [--all]     FOLD
 The programs take turns, and the one that begins changes. Everything is in memory. Nothing else may run. With --all this program also does the jobs that its rules give to ffmpeg: so the rules were
 found.
 """
+import ffmpeg_reference
 import argparse, json, os, statistics, subprocess, tempfile, time
 
 p = argparse.ArgumentParser()
@@ -17,7 +18,7 @@ p.add_argument("--only", default="")
 p.add_argument("--all", action="store_true")
 a = p.parse_args()
 MODE = "ours" if a.all else "best"
-FF = os.environ.get("FFMPEG", "/usr/bin/ffmpeg")
+FF = ffmpeg_reference.pair()[0]
 JOBS = {
     "one picture, png": ["-ss", "7.3", "-i", "{}", "-frames:v", "1", "o.png"],
     "one picture, jpeg": ["-ss", "12.9", "-i", "{}", "-frames:v", "1", "-q:v", "2", "o.jpg"],

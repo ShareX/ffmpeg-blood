@@ -5,6 +5,7 @@ The samples directory must contain the files named by the manifest, obtained
 separately. Nothing is downloaded. The four filters need no sample files.
 """
 import argparse
+import ffmpeg_reference
 import array
 from fractions import Fraction
 import hashlib
@@ -114,16 +115,17 @@ def main():
     p.add_argument("clips", type=Path)
     p.add_argument("report", type=Path)
     p.add_argument("--samples", type=Path, help="prepare missing clips from local .264 and .yuv samples")
-    p.add_argument("--ffmpeg", type=executable, default="ffmpeg")
-    p.add_argument("--ffprobe", type=executable, default="ffprobe")
+    ffmpeg_reference.arguments(p)
     p.add_argument("--allow-regenerated", action="store_true",
                    help="accept clips encoded by another FFmpeg build and record their actual hashes")
-    a = p.parse_args()
+    a = ffmpeg_reference.checked(p)
     sources = json.loads(SOURCES.read_text())
     a.clips.mkdir(parents=True, exist_ok=True)
     if a.report.exists():
         p.error("choose a new report name")
-    data = dict(binary=sha256(Path(a.smear)), clips=[], jobs=JOBS, rows=[])
+    data = dict(binary=sha256(Path(a.smear)), ffmpeg_version=ffmpeg_reference.VERSION,
+                reference=sha256(Path(a.ffmpeg)), probe=sha256(Path(a.ffprobe)),
+                clips=[], jobs=JOBS, rows=[])
     for item in sources:
         clip = a.clips / item["clip"]
         if not clip.exists() and a.samples:

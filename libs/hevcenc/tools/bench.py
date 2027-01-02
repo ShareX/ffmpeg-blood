@@ -40,10 +40,11 @@ def main():
     a.add_argument("--frames", type=int, default=120)
     a.add_argument("--points-frames", type=int, default=60)
     a.add_argument("--quality", type=int, default=28)
-    a.add_argument("--ffmpeg", default=os.path.expanduser("~/work/ff/bin/ffmpeg"))
+    a.add_argument("--ffmpeg")
     a.add_argument("--tool", default=os.path.expanduser("~/work/bbhevcenc"))
     a.add_argument("--svt", default="")
     o = a.parse_args()
+    o.ffmpeg, _ = curve.ffmpeg_reference.pair(o.ffmpeg)
     points = json.load(open(o.points))
     done = json.load(open(o.result)) if os.path.exists(o.result) else {"clips": {}}
     done.update({"machine": platform.platform(), "cores": os.cpu_count(), "frames": o.frames, "quality": o.quality})

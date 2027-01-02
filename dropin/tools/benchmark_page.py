@@ -12,6 +12,7 @@ import re
 import clip_quality
 import compat_check
 import format_matrix
+import ffmpeg_reference
 from everyday_report import commands, native_cases
 
 START = '<script type="application/json" id="measurements">\n'
@@ -121,6 +122,9 @@ def host(directory, metadata, cases):
     data = {name: read(directory / (name + ".json")) for name in (*ROUTES, "checked", "compare", "timing")}
     run = read(directory / "run.json")
     checked = data["checked"]
+    require(run.get("ffmpeg_version") == ffmpeg_reference.VERSION and
+            checked["version"].split()[:3] == ["ffmpeg", "version", ffmpeg_reference.VERSION],
+            "benchmarks must use the pinned FFmpeg release")
     runs = run["runs"]
     require(type(runs) is int and runs >= 2 and not runs % 2, "expected an even number of trials")
     require(run["policy"] == "installed" and checked["installed"] and not checked["ours"],
@@ -188,7 +192,7 @@ def add_matrix(directory, machine, partial=False):
     if partial and not path.exists():
         return
     result = read(path)
-    for name in ("binary", "reference", "source", "fixtures", "probe", "tools", "runs", "policy"):
+    for name in ("binary", "reference", "source", "fixtures", "probe", "tools", "runs", "policy", "ffmpeg_version"):
         require(result[name] == machine[name], f"matrix and suite disagree on {name}")
     require(result["jobs"] == format_matrix.jobs(), "matrix settings have changed")
     require(set(result["rows"]) <= set(result["jobs"]), "unexpected matrix cell")
@@ -214,6 +218,8 @@ def add_matrix(directory, machine, partial=False):
 
 
 def check_quality(quality, hosts):
+    require(quality.get("ffmpeg_version") == ffmpeg_reference.VERSION,
+            "quality checks must use the pinned FFmpeg release")
     require(quality["binary"] in {h["binary"] for h in hosts}, "quality run does not match any measured build")
     require(len(quality["rows"]) == len(quality["clips"]) == 20 and len(quality["jobs"]) == 5,
             "expected a complete 20-clip quality comparison")

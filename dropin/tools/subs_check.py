@@ -3,11 +3,12 @@
 
 subs_check.py SMEAR FOLDER FILM      FOLDER as libs/subs/tools/material.py makes it, FILM any small MP4 file
 """
+import ffmpeg_reference
 import collections, glob, json, os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 tool, folder, film = sys.argv[1:4]
-FF = os.environ.get("FFMPEG", "/usr/bin/ffmpeg")
+FF, PROBE = ffmpeg_reference.pair()
 
 
 def run(p, a):
@@ -15,7 +16,7 @@ def run(p, a):
 
 
 def packets(f):
-    r = subprocess.run(["ffprobe", "-v", "error", "-show_packets", "-show_data_hash", "md5", "-of", "json", f], capture_output=True, text=True).stdout
+    r = subprocess.run([PROBE, "-v", "error", "-show_packets", "-show_data_hash", "md5", "-of", "json", f], capture_output=True, text=True).stdout
     return [[x.get(k) for k in ("stream_index", "pts_time", "duration_time", "size", "data_hash")] for x in json.loads(r or "{}").get("packets", [])]
 
 

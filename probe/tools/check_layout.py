@@ -12,8 +12,12 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "dropin" / "tools"))
+import ffmpeg_reference
 
 DURATION = "-show_entries format=duration -of csv=p=0"
 SELECTED = (
@@ -62,9 +66,14 @@ def tool(name):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("smear", help="the executable being tested")
-    p.add_argument("--reference", default="ffprobe")
-    p.add_argument("--generator", default="ffmpeg")
+    p.add_argument("--reference", help="explicit compatibility check against another ffprobe release")
+    p.add_argument("--generator")
     args = p.parse_args()
+    if args.reference:
+        # Keep the explicit compatibility checks below for users of older releases.
+        args.generator = args.generator or "ffmpeg"
+    else:
+        args.generator, args.reference = ffmpeg_reference.pair(args.generator)
     smear, ref, gen = map(tool, (args.smear, args.reference, args.generator))
     clean = {k: v for k, v in os.environ.items() if not k.startswith(("SMEAR_", "BBMPEG_", "FFREPORT"))}
     version = subprocess.check_output([ref, "-version"], env=clean, text=True).splitlines()[0]

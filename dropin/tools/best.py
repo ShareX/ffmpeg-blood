@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Better commands for ffmpeg than the usual ones: best.py SMEAR MEDIA [FFMPEG ...]. The usual command by smear against several of ffmpeg, in turns, median of 10 after one to warm up."""
+import ffmpeg_reference
 import os, shutil, statistics, subprocess, sys, tempfile, time
 
-tool, media, ffs = sys.argv[1], sys.argv[2], sys.argv[3:] or ["/usr/bin/ffmpeg"]
+tool, media = sys.argv[1:3]
+ffs = [ffmpeg_reference.verify("ffmpeg", path) for path in sys.argv[3:]] or [ffmpeg_reference.pair()[0]]
 Q = "-v error -nostdin -y"
 QUICK = "-probesize 100k -analyzeduration 0"
 JOBS = [

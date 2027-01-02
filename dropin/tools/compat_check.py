@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check and time native implementations of the remaining everyday cases. See compat_check.md."""
 import argparse
+import ffmpeg_reference
 import hashlib
 import json
 import math
@@ -268,9 +269,8 @@ def main():
     parser.add_argument("--ours", action="store_true")
     parser.add_argument("--installed", action="store_true", help="allow smear to find the reference FFmpeg")
     parser.add_argument("--runs", type=int, default=4, help="even runs per engine, 0 for validation only")
-    parser.add_argument("--ffmpeg", type=executable, default="ffmpeg")
-    parser.add_argument("--ffprobe", type=executable, default="ffprobe")
-    args = parser.parse_args()
+    ffmpeg_reference.arguments(parser)
+    args = ffmpeg_reference.checked(parser)
     args.media = args.media.resolve()
     if not args.media.is_dir() or args.runs < 0 or args.runs % 2:
         parser.error("provide a media directory and a nonnegative even --runs")

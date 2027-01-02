@@ -15,6 +15,7 @@ import benchmark_page as page
 import colab_cpu
 import everyday_report
 import format_matrix
+import ffmpeg_reference
 
 
 class RouteTests(unittest.TestCase):
@@ -82,9 +83,22 @@ class ValidationTests(unittest.TestCase):
         for root in ("/Users/me", "/home/user", "/content", "/tmp", "/dev/shm"):
             self.assertEqual(page.safe_error(f"read {root}/private.wav failed"), "read [path] failed")
 
+    def test_old_and_mislabeled_reports_are_rejected(self):
+        pin = ffmpeg_reference.VERSION
+        for version, banner in [(pin, "ffmpeg version 6.1.1"), ("6.1.1", f"ffmpeg version {pin}")]:
+            def read(path):
+                if path.name == "run.json":
+                    return {"ffmpeg_version": version}
+                if path.name == "checked.json":
+                    return {"version": banner}
+                return []
+            with self.subTest(version=version), patch.object(page, "read", read), \
+                    self.assertRaisesRegex(ValueError, "pinned FFmpeg"):
+                page.host(Path("results"), {}, [])
+
     def test_incomplete_or_mixed_runs_cannot_be_published(self):
         run = dict(binary="b", reference="f", probe="p", source="s", fixtures="x", tools="t",
-                   policy="installed", runs=6)
+                   policy="installed", runs=6, ffmpeg_version=ffmpeg_reference.VERSION)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "matrix.json"
             empty = dict(run, jobs=format_matrix.jobs(), rows={})

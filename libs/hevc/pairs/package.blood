@@ -1,0 +1,9 @@
+Package {
+    name: "hevc.pairs"
+    entry: "hevc.pairs.main"
+    deps: [
+        Dep { name: "hevc", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+        Dep { name: "mp4", caps: [.Fs, .Stdio, .Env, .Scheduler] }
+    ]
+    caps: [.Fs, .Stdio, .Env, .Scheduler]
+}

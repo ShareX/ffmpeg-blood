@@ -10,7 +10,7 @@
 #   bunny1 bunny2              Big Buck Bunny, Blender Foundation, CC BY 3.0
 #   text cuts                  generated: text moving over bunny2; a hard cut every half second
 set -e
-FF=${FF:-$HOME/smear/tools/ff2/bin/ffmpeg}
+source "${0:A:h}/reference.zsh"
 M=${MEDIA:-$HOME/smear/media}/fps
 N=${FRAMES:-240}
 NFX=http://download.opencontent.netflix.com.s3.amazonaws.com
@@ -47,7 +47,7 @@ cuts) # the parts of the other clips in turn, 30 frames each
 *) sed -n '2,13p' "$0"; exit 2 ;;
 esac
 mv $M/tmp.mp4 $M/$1-full.mp4
-rate=$(${FF:h}/ffprobe -v error -select_streams v -show_entries stream=r_frame_rate -of csv=p=0 $M/$1-full.mp4)
+rate=$($PROBE -v error -select_streams v -show_entries stream=r_frame_rate -of csv=p=0 $M/$1-full.mp4)
 half=$(( rate > 55 ? 30 : 25 ))
 $FF -v error -y -i $M/$1-full.mp4 -vf "select=not(mod(n\,2)),setpts=N/$half/TB" -r $half $X $M/$1-half.mp4
 ls -l $M/$1-*.mp4

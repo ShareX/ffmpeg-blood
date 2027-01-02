@@ -22,3 +22,42 @@ bbhevc decode IN.mp4 [--frames N] [--keyframes] [--threads N] -o OUT      (- is 
 IN is an MP4 or MOV file, of which the edit list is respected, or a stream with start codes. With 8 bits the output is yuv420p, with 10 bits yuv420p10le, cropped as the stream says. When either luma or chroma has more than 8 bits, both take two bytes a sample and keep their own depth.
 
 Other packages get pictures one after the other from `hevc.Video.next`; the head of `libs/hevc/decoder.blood` shows how. The output never depends on the number of threads.
+
+## Indexed extraction
+
+Use [`hevc.extract`](../libs/hevc/extract.blood) with one HEVC track, or a
+pair from the same MP4 or MOV in file order. Resolve a zero-based video
+ordinal with `hevc.video_track(movie, n)`. It counts every video codec and
+skips audio. In an HEVC/AAC/HEVC file the second video has absolute index 2.
+
+The [example](../libs/hevc/pairs/main.blood) takes a path, a video ordinal
+or `pair`, a thread count per track and optional display indices. It writes
+raw YUV pictures to standard output in display order, with both pictures
+of each pair in track order. Standard error receives CSV rows of
+`track,index,pts,timescale`. Discard partial output on failure.
+
+```sh
+mkdir -p build
+blood build hevc.pairs.main --release -o build/pairs
+build/pairs dual.mov pair 3 0 23 24 68 > pair.yuv 2> clocks.csv
+build/pairs dual.mov 1 1 > second.yuv 2> second.csv
+python3 libs/hevc/tools/indexed.py build/pairs
+```
+
+- Pass the movie and the read-only mapping of the same file. The callback
+  borrows pictures and clocks until it returns. The display indices start
+  at zero and must strictly increase. An empty list means all pictures.
+- A clock gives seconds as `pts / timescale`. `Clock.same_time` compares
+  the fractions exactly. Edits preserve initial delays and repeated
+  sections. A cut within a picture starts with the next whole picture.
+  Non-unit rates, incomplete composition offsets and ambiguous times
+  fail with `hevc.Bad`. Paired tracks must agree in length and at every
+  presentation time, even those outside a sparse request.
+- Each run starts at a preceding sync sample, including references for
+  B pictures before an open group. Without a sync table the decoder starts
+  at the beginning. A missing picture fails the request.
+- Both decoders share the mapping and headers. Each uses 1 to 64 threads
+  and retains a bounded number of decoded frames. Index preparation
+  visits the sample tables even for a sparse request. Its memory grows
+  with the number of packets and displayed pictures, each limited to
+  `mp4.MOST` per track. Mapped file pages can also contribute to RSS.

@@ -1,4 +1,4 @@
-// FORK PATCH: #2. The fuzzer is a package of its own, so that a project that fetches the library does not check it.
+// The fuzzer is a package of its own, so that a project that fetches the library does not check it.
 Package {
     name: "mp4.fuzz"
     entry: "mp4.fuzz.main"

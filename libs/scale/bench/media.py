@@ -8,7 +8,7 @@ Sources and terms:
 - Big Buck Bunny, (c) Blender Foundation, www.bigbuckbunny.org, CC BY 3.0
 - "screen" is made here with ffmpeg.
 "tune" clips were used while the code was written, "check" clips only for the final numbers."""
-import os, subprocess, sys
+import os, shlex, subprocess, sys
 
 XIPH = "https://media.xiph.org/video/derf/y4m/"
 UHD, HD, HD7, SD = (3840, 2160), (1920, 1080), (1280, 720), (640, 360)
@@ -36,6 +36,9 @@ for fmt in ("yuv422p10le", "rgb24", "gray"):
 
 
 def run(cmd):
+    if cmd.startswith("ffmpeg "):
+        from commands import ffmpeg_path
+        cmd = shlex.quote(ffmpeg_path()) + cmd[len("ffmpeg"):]
     subprocess.run(cmd, shell=True, check=True)
 
 

@@ -1,5 +1,5 @@
 /// Decodes H.264 video from MP4 and Annex B files to raw frames: progressive and interlaced, 4:2:0 and 4:2:2, 8 to 10 bits.
-// FORK PATCH: #3. mp4 and mkv need .Scheduler from whoever depends on them.
+// mp4 and mkv need .Scheduler from whoever depends on them.
 Package {
     name: "h264"
     caps: [.Fs, .Stdio, .Env, .Scheduler]

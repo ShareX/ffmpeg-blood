@@ -22,5 +22,21 @@ jobs:
           echo "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84  /tmp/blood.tar.gz" | sha256sum -c -
           mkdir /tmp/blood && tar xzf /tmp/blood.tar.gz -C /tmp/blood
           dirname "$(find /tmp/blood -name blood -type f | head -1)" >> "$GITHUB_PATH"
+      - name: Install reference build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            nasm pkg-config libx264-dev libx265-dev libopus-dev libmp3lame-dev libvpx-dev \
+            zlib1g-dev libwebp-dev libass-dev libfontconfig1-dev libfreetype-dev \
+            libharfbuzz-dev libfribidi-dev fonts-dejavu-core
+      - name: Cache the pinned FFmpeg and ffprobe
+        id: reference
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ffmpeg-*/bin
+          key: reference-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('dropin/tools/ffmpeg_reference.py', '.github/workflows/test.yml') }}
+      - name: Build the pinned FFmpeg and ffprobe
+        if: steps.reference.outputs.cache-hit != 'true'
+        run: python3 dropin/tools/ffmpeg_reference.py build
       - name: Tests of what was touched, and the program
-        run: dropin/ci.sh "origin/${{ github.base_ref }}"
+        run: python3 dropin/tools/ffmpeg_reference.py run dropin/ci.sh "origin/${{ github.base_ref }}"

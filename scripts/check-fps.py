@@ -11,11 +11,10 @@ Each line is a JSON object with "ok"; the exit status is 1 if one is false.
 """
 import json, os, re, subprocess, sys
 import bench
-from bench import FF, OURS, OUT, ROOT
+from bench import FF, OURS, OUT, PROBE, ROOT
 
 MEDIA = f"{ROOT}/media/check"
 SOURCE = f"{ROOT}/media/fps/speed40.mp4"
-PROBE = f"{ROOT}/tools/ff2/bin/ffprobe"
 X = "-c:v libx264 -preset veryfast -crf 14 -pix_fmt yuv420p -color_primaries bt709 -color_trc bt709 -colorspace bt709 -c:a aac -b:a 160k".split()
 PQ = "-c:v hevc_videotoolbox -profile:v main10 -b:v 20M -tag:v hvc1 -c:a aac -b:a 160k".split()
 # name: filter, encoder. All are 4 s with the sound of the source.

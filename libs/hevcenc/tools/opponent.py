@@ -38,12 +38,15 @@ def main():
     a.add_argument("--runs", type=int, default=3)
     a.add_argument("--frames", type=int, default=60)
     a.add_argument("--cases", default="")
-    a.add_argument("--ffmpeg", default=os.path.expanduser("~/work/ff/bin/ffmpeg"))
-    a.add_argument("--old", default="/usr/bin/ffmpeg")
+    a.add_argument("--ffmpeg")
+    a.add_argument("--old", help="also compare this older build, separately labelled")
     a.add_argument("--svt", default=os.path.expanduser("~/work/svt/SVT-HEVC-1.5.1/Bin/Release/SvtHevcEncApp"))
     o = a.parse_args()
+    o.ffmpeg, _ = curve.ffmpeg_reference.pair(o.ffmpeg)
     o.tool = ""
-    cases = o.cases.split(",") if o.cases else CASES
+    cases = o.cases.split(",") if o.cases else [c for c in CASES if o.old or not c.startswith("old ")]
+    if not o.old and any(c.startswith("old ") for c in cases):
+        a.error("supply --old to compare a second release")
     work = "/dev/shm/bbhevcenc-opponent"
     os.makedirs(work, exist_ok=True)
     clip = work + "/in.y4m"

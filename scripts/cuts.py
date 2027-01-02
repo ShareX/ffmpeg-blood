@@ -11,11 +11,10 @@
 """
 import json, os, random, re, subprocess, sys, tempfile
 import bench
-from bench import FF, OURS, OUT, ROOT
+from bench import FF, OURS, OUT, PROBE, ROOT
 
 MEDIA = f"{ROOT}/media/cuts"
 TRUTH = os.environ.get("SMEAR_CUT_LABELS", MEDIA)  # films, labelled by eye; generated clips have theirs in MEDIA
-PROBE = f"{ROOT}/tools/ff2/bin/ffprobe"
 X = "-an -c:v libx264 -preset veryfast -crf 14 -bf 0 -g 60 -pix_fmt yuv420p -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv".split()
 FILMS = {"tears": ("films/tears_of_steel_720p.mov", "null"), "sintel": ("films/sintel.mkv", "null"),
          "bunny": ("fps/bunny.mp4", "select=not(mod(n\\,2)),setpts=N/30/TB,scale=1280:-2")}

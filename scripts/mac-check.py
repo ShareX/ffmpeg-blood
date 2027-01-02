@@ -12,9 +12,12 @@ Every line of OUT.jsonl has "ok"; the exit status is 1 if one is false. The inpu
 """
 import array, hashlib, itertools, json, math, os, re, subprocess, sys
 
+from bench_reference import ref
+
+FFMPEG, _ = ref.pair()
 what, M, B, T, OUT = sys.argv[1], *map(os.path.abspath, sys.argv[2:6])
 os.makedirs(T, exist_ok=True)
-FF = ["ffmpeg", "-v", "error", "-nostdin", "-y"]
+FF = [FFMPEG, "-v", "error", "-nostdin", "-y"]
 rows = []
 
 
@@ -45,7 +48,7 @@ def gif():
     psnr = "[0]settb=1/12,setpts=N,format=gbrp[a];[1]settb=1/12,setpts=N,format=gbrp[b];[a][b]psnr"
 
     def score(src, path):
-        e = run(["ffmpeg", "-hide_banner", "-nostdin", *raw, src, "-i", path, "-filter_complex", psnr, "-f", "null", "-"])[2]
+        e = run([FFMPEG, "-hide_banner", "-nostdin", *raw, src, "-i", path, "-filter_complex", psnr, "-f", "null", "-"])[2]
         return float(re.search(r"average:(\S+)", e).group(1))
 
     for clip in ("camera", "screen", "gradient", "still", "fractal"):
@@ -75,7 +78,7 @@ def gif():
 
 def loud():
     def theirs(path):
-        p = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-nostdin", "-i", path, "-af", "ebur128=peak=true:framelog=quiet:metadata=1,ametadata=print:file=-", "-f", "null", "-"],
+        p = subprocess.run([FFMPEG, "-hide_banner", "-nostats", "-nostdin", "-i", path, "-af", "ebur128=peak=true:framelog=quiet:metadata=1,ametadata=print:file=-", "-f", "null", "-"],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
         last = dict(l[11:].split("=") for l in p.stdout.splitlines() if l.startswith("lavfi.r128."))
         peak = float(re.search(r"Peak:\s+(\S+)", p.stderr[p.stderr.rindex("Summary:"):]).group(1))
@@ -151,7 +154,7 @@ def mp3():
         must([f"{B}/bbmp3", "decode", f, "-o", w, "--format", "f32"])
         a, row, good = array.array("f"), {}, True
         a.frombytes(open(w, "rb").read()[56:])
-        for name, cmd in (("ffmpeg", ["ffmpeg", "-v", "error", "-i", f, "-f", "f32le", "-"]), ("mpg123", ["mpg123", "-q", "-e", "f32", "-s", f])):
+        for name, cmd in (("ffmpeg", [FFMPEG, "-v", "error", "-i", f, "-f", "f32le", "-"]), ("mpg123", ["mpg123", "-q", "-e", "f32", "-s", f])):
             b, _ = floats(cmd)
             rms, top = distance(a, b)
             row[name] = dict(length=len(b) - len(a), rms=float("%.2g" % rms), top=float("%.2g" % top))
@@ -164,8 +167,8 @@ def mp3():
         must([*FF, "-i", src, "-ac", str(ch), "-af", f"aresample={rate},atrim=end_sample={n}", "-c:a", form, w])
         must([f"{B}/bbmp3", "encode", w, "--bitrate", str(kbits), "-o", m])
         must([f"{B}/bbmp3", "encode", w, "--bitrate", str(kbits), "--threads", "1", "-o", one])
-        wrong, snr, a = [] if sha(m) == sha(one) else ["one thread differs"], None, floats(["ffmpeg", "-v", "error", "-i", w, "-f", "f32le", "-"])[0]
-        for name, cmd in (("ffmpeg", ["ffmpeg", "-v", "warning", "-i", m, "-f", "f32le", "-"]), ("mpg123", ["mpg123", "-q", "-e", "f32", "-s", m])):
+        wrong, snr, a = [] if sha(m) == sha(one) else ["one thread differs"], None, floats([FFMPEG, "-v", "error", "-i", w, "-f", "f32le", "-"])[0]
+        for name, cmd in (("ffmpeg", [FFMPEG, "-v", "warning", "-i", m, "-f", "f32le", "-"]), ("mpg123", ["mpg123", "-q", "-e", "f32", "-s", m])):
             b, said = floats(cmd)
             said = [x for x in said.split("\n") if x and "detected only with low score" not in x]
             if said and n: wrong.append(name + ": " + said[0][:200])

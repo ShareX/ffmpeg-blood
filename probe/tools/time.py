@@ -5,7 +5,9 @@ For ffprobe the command is also tried with less looking at the input; the quicke
 """
 import json, os, statistics, subprocess, sys, time
 tool, rounds, out, files = sys.argv[1], int(sys.argv[2]), sys.argv[3], dict(x.split("=", 1) for x in sys.argv[4:])
-REAL = os.environ.get("FFPROBE", "/usr/bin/ffprobe")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../dropin/tools"))
+import ffmpeg_reference
+_, REAL = ffmpeg_reference.pair()
 JOBS = [("length", "-show_entries format=duration -of csv=p=0"), ("streams and format", "-print_format json -show_format -show_streams"), ("size of the picture", "-select_streams v:0 -show_entries stream=width,height -of csv=s=x:p=0"),
         ("count packets", "-count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0"), ("list packets", "-show_packets -of json"), ("times and marks", "-select_streams v:0 -show_entries packet=pts_time,flags -of csv=p=0")]
 LESS = [[], ["-probesize", "32", "-analyzeduration", "0"], ["-nofind_stream_info"]]
@@ -24,7 +26,7 @@ for name, f in files.items():
         _, code, right = run([REAL, *w])
         _, mine, got = run([tool, *w])
         # What ffprobe does in the end is not timed.
-        said = subprocess.run([tool, *w], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=dict(os.environ, SMEAR_SAY="1")).stderr
+        said = subprocess.run([tool, *w], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=dict(os.environ, SMEAR_SAY="1", SMEAR_FFPROBE=REAL)).stderr
         if b"done by smear" not in said: continue
         if mine or got != right: sys.exit(f"another output: {w}")
         ways = [[REAL, *x, *w] for x in LESS if run([REAL, *x, *w])[1:] == (code, right)]

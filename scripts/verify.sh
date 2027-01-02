@@ -6,9 +6,8 @@
 # common picture (every tool draws text and maps tones in its own way): there each
 # tool is compared with its own chain at 200 Mbit/s or crf 4 (bench.py references).
 # Job 2 is also compared with ffmpeg's bicubic scale above the text and beside the logo.
-cd ~/smear/out
-FF=~/smear/tools/ff2/bin/ffmpeg
-PROBE=~/smear/tools/ff2/bin/ffprobe
+source "${0:A:h}/reference.zsh"
+cd ~/smear/out || exit 1
 SDR=../media/sdr.mp4; HDR=../media/hdr.mp4
 audio() { $FF -v error -i $1 -map 0:a -c copy -f md5 - ; }
 sizes() { $PROBE -v error -select_streams a -show_entries packet=size,pts -of csv=p=0 $1 | md5 -q; }

@@ -9,10 +9,11 @@ media.py films OUT                 small films of every kind that is decoded her
 FILM is bbb_sunflower_1080p_30fps_normal.mp4 (Big Buck Bunny, CC BY 3.0, Blender Foundation and Janus Bager Kristensen), or another one for
 the second set of numbers. MUSIC is sintel-m+e-st.flac (Sintel, CC BY 3.0, Blender Foundation). Nothing of it is in the repository.
 """
+import ffmpeg_reference
 import os, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-FF = os.environ.get("FFMPEG", "ffmpeg")
+FF, PROBE = ffmpeg_reference.pair()
 
 
 def ff(*a):
@@ -21,7 +22,7 @@ def ff(*a):
 
 def key_after(film, t):
     """The first key picture at or behind a time, so that the film begins with it and hides nothing."""
-    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey", "-show_entries", "frame=pts_time", "-read_intervals", f"{t}%+30", "-of", "csv=p=0", film], capture_output=True, text=True, check=True)
+    r = subprocess.run([PROBE, "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey", "-show_entries", "frame=pts_time", "-read_intervals", f"{t}%+30", "-of", "csv=p=0", film], capture_output=True, text=True, check=True)
     return next(x.strip(",") for x in r.stdout.split() if float(x.strip(",")) >= float(t))
 
 

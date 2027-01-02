@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """What happens when the output cannot be written: broken.py SMEAR. Exit status and messages of both programs have to be the same."""
+import ffmpeg_reference
 import os, re, subprocess, sys, tempfile
 
-tool, FF = os.path.abspath(sys.argv[1]), os.environ.get("FFMPEG", "/usr/bin/ffmpeg")
+tool, FF = os.path.abspath(sys.argv[1]), ffmpeg_reference.pair()[0]
 d = tempfile.mkdtemp()
 os.chdir(d)
 subprocess.run([FF, "-v", "error", "-f", "lavfi", "-i", "sine=440:d=30:r=48000", "-ac", "2", "s.wav", "-t", "0.1", "tiny.wav", "-t", "20", "s.mp3"], check=True)

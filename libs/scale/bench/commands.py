@@ -1,10 +1,18 @@
 """The commands that are compared, and how one run is timed. Input and output are in memory (/dev/shm)."""
-import os, resource, shutil, subprocess, threading, time
-from exact import frame_bytes
+import os, resource, shutil, subprocess, sys, threading, time
+from functools import lru_cache
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "dropin" / "tools"))
+from ffmpeg_reference import VERSION, pair
+sys.path.pop(0)
 
 SHM = "/dev/shm/bbscale"
-# The build of Ubuntu 24.04, and a static build of the present release (github.com/BtbN/FFmpeg-Builds), if it is there.
-BUILDS = {"6.1": "ffmpeg", "8.1": os.path.expanduser("~/tools/ffnew/ffmpeg-n8.1-latest-linux64-gpl-8.1/bin/ffmpeg")}
+
+
+@lru_cache(maxsize=1)
+def ffmpeg_path():
+    return pair()[0]
 
 
 def vf(kind, fmt, b, name):
@@ -18,14 +26,15 @@ def vf(kind, fmt, b, name):
     return f"scale={s}:flags={name}{more if kind == 'scale' else ''}{places}{keys_scale}"
 
 
-def ffmpeg(build, kind, threads, parts, fmt, a, b, name, src, frames, y4m=False, apart=False):
+def ffmpeg(kind, threads, parts, fmt, a, b, name, src, frames, y4m=False, apart=False):
     """A list of commands that run at the same time. With several parts each makes some of the frames. They write to the right
     places of one file through standard output, which `once` opens for them, or with `apart` to files of their own, which
     is less than what was asked for. kind: scale (accurate), quick (scale without accurate_rnd) or zscale."""
+    from exact import frame_bytes
     r = []
     for i in range(parts):
         first, end = frames * i // parts, frames * (i + 1) // parts
-        c = [BUILDS[build], "-v", "error", "-nostdin", "-y", "-filter_threads", str(threads)]
+        c = [ffmpeg_path(), "-v", "error", "-nostdin", "-y", "-filter_threads", str(threads)]
         if y4m:
             c += ["-i", src + ".y4m"]
         else:

@@ -36,6 +36,7 @@ Workspace {
         "libs/hevc",
         "libs/hevc/cli",
         "libs/hevc/fuzz",
+        "libs/hevc/pairs",
         "libs/hevcenc",
         "libs/hevcenc/cli",
         "libs/hls",

@@ -13,7 +13,9 @@ p = argparse.ArgumentParser()
 p.add_argument("program"); p.add_argument("list"); p.add_argument("files", nargs="*")
 p.add_argument("-j", type=int, default=4); p.add_argument("-o"); p.add_argument("-q", action="store_true"); p.add_argument("--ours", action="store_true")
 a = p.parse_args()
-REAL = os.environ.get("FFPROBE", "/usr/bin/ffprobe")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../dropin/tools"))
+import ffmpeg_reference
+_, REAL = ffmpeg_reference.pair()
 ABOUT = re.compile(rb"^(ffprobe version |  built with |  configuration: |  lib[a-z]+ +\d)")
 
 

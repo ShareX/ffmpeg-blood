@@ -14,13 +14,12 @@ Clips come from make-clips.sh. Quality is measured on the made frames only (odd 
 """
 import json, os, re, statistics, subprocess, sys, tempfile, time
 import bench
-from bench import FF, OURS, OUT, REPO, ROOT
+from bench import FF, OURS, OUT, PROBE, REPO, ROOT
 
 MEDIA = f"{ROOT}/media/fps"
 SPEED_IN = os.environ.get("FPS_IN", f"{MEDIA}/speed.mp4")
 LOG = {k: f"{OUT}/fps-{k}.jsonl" for k in ("quality", "speed", "filters", "noise")}
 APPLE = f"{REPO}/build/apple-fps"
-PROBE = f"{ROOT}/tools/ff2/bin/ffprobe"
 
 # {r} is the output rate
 FPS = {

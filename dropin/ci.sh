@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 base=$1
 # The harness tests use synthetic data and the Python standard library.
 python3 dropin/tools/test_benchmark_page.py
+python3 dropin/tools/test_ffmpeg_reference.py
 packages=dropin
 for f in $(git diff --name-only "$base...HEAD" | grep -E '\.(blood|c|h)$' || true); do
     # The nearest folder with a package of its own.
@@ -28,6 +29,15 @@ test "$(/tmp/smear --skills)" = smear
 /tmp/smear --skill smear | cmp - .agents/skills/smear/SKILL.md
 test "$(SMEAR_FFMPEG=/bin/echo /tmp/smear -i --skill output.mkv)" = "-i --skill output.mkv"
 python3 dropin/tools/cancel.py /tmp/smear
+# Also select the pinned pair for direct local invocations of this script.
+python3 dropin/tools/ffmpeg_reference.py run sh -eu -c '
+    python3 dropin/tools/ffmpeg_reference.py check
+    python3 dropin/tools/test_compat_check.py
+    python3 probe/tools/check_layout.py /tmp/smear
+    for test in input_report sequence packet_audio wav_stdout; do
+        python3 "dropin/tools/$test.py" /tmp/smear
+    done
+'
 status=0
 for p in $packages; do
     # The tests of mp4 are written for a build with all checks.

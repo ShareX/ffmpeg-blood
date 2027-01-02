@@ -54,8 +54,7 @@ pub fn find_other(s: Setting) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if s.named != "" { return if can_run(s.named) && !is_own(s.named, own) { .Some(s.named.clone()) } else { .None } }
     let path = std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin"
     for folder in path.split(dropin.system.BETWEEN) {
-        // An empty entry stands for the folder one is in.
-        let name = dropin.system.program_in(folder, "ffmpeg")
+        let .Some(name) = dropin.system.program_in(folder, "ffmpeg") else { continue }
         if can_run(name) && !is_own(name, own) { return .Some(move name) }
     }
     .None

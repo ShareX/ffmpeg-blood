@@ -4,7 +4,7 @@
   mac-tools.py JOB... MEDIA_DIR BIN_DIR OUT.jsonl
 
 JOB is one of the names in JOBS below, or a tool for all of its jobs: mp4, gif, mkv, loud, hls, mp3. The inputs come from
-scripts/mac-media.sh. ffmpeg, ffprobe, lame and mpg123 must be on PATH.
+scripts/mac-media.sh. Use the pinned FFmpeg pair plus lame and mpg123 on PATH.
 
 The commands of a job take turns, and the one that starts changes. One round warms up, five count. Before each
 command, outside the time, its old output is removed, what was written is flushed and the input is read, so
@@ -17,6 +17,9 @@ one thread, which macOS puts on a performance core.
 """
 import json, os, shutil, statistics, subprocess, sys, time
 
+from bench_reference import ref
+
+FFMPEG, FFPROBE = ref.pair()
 FF = "ffmpeg -v error -nostdin -y"
 MUTE = subprocess.DEVNULL
 # Seconds of rest before a command that writes a gigabyte. sync does not wait on macOS, and after many such
@@ -151,7 +154,8 @@ def tuned(m, clip):
     codec = {"talk": "pcm_s16le", "music": "pcm_s24le"}[clip]
 
     def meter(path):
-        e = subprocess.run(f"ffmpeg -hide_banner -nostats -nostdin -i {path} -af ebur128=peak=true:framelog=quiet -f null -".split(), stderr=subprocess.PIPE, text=True, check=True).stderr
+        e = subprocess.run([FFMPEG, "-hide_banner", "-nostats", "-nostdin", "-i", path, "-af",
+                            "ebur128=peak=true:framelog=quiet", "-f", "null", "-"], stderr=subprocess.PIPE, text=True, check=True).stderr
         e = e[e.rindex("Summary:"):]
         return float(e.split("I:")[1].split()[0]), float(e.split("Peak:")[1].split()[0])
 
@@ -163,7 +167,7 @@ def tuned(m, clip):
     if peak + gain > -1.5:
         for _ in range(12):
             chain = f"volume={gain:.2f}dB,alimiter=limit={10 ** (limit / 20):.5f}:level=0:latency=1"
-            subprocess.run(f"{FF} -i {src} -af {chain} -c:a {codec} {new}".split(), check=True)
+            subprocess.run([FFMPEG, "-v", "error", "-nostdin", "-y", "-i", src, "-af", chain, "-c:a", codec, new], check=True)
             i, peak = meter(new)
             if abs(i + 16) <= 0.15 and peak <= -1.45: break
             gain, limit = gain - 16 - i, limit - max(0, peak + 1.5)
@@ -178,6 +182,7 @@ def start(cmd, stdin, stdout):
     while "=" in words[0]:
         k, v = words.pop(0).split("=")
         env[k] = v
+    words[0] = {"ffmpeg": FFMPEG, "ffprobe": FFPROBE}.get(words[0], words[0])
     return subprocess.Popen(words, stdin=stdin, stdout=stdout, stderr=MUTE, env=env)
 
 

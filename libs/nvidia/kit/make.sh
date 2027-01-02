@@ -3,13 +3,14 @@
 #
 #   sh libs/nvidia/kit/make.sh MEDIA_FOLDER [FFMPEG_ARCHIVE]
 #
-# MEDIA_FOLDER comes from make-media.sh. Without an archive the current build of ffmpeg 9.1 is fetched from BtbN/FFmpeg-Builds and checked
-# against its list of sums. The machine needs neither this repository nor a login: copy the file there, unpack it, run `sh run.sh check`, then `sh run.sh 45`, as root.
+# MEDIA_FOLDER comes from make-media.sh. Without an archive, fetch the pinned static FFmpeg 9.1 build.
+# Local archives must match the same checksum. The machine needs neither this repository nor a login: copy the file there, unpack it, run `sh run.sh check`, then `sh run.sh 45`, as root.
 set -eu
 media=$(cd "$1" && pwd)
 archive=${2:-}
 [ -z "$archive" ] || archive=$(readlink -f "$archive")
 cd "$(dirname "$0")/../../.."
+archive=$(sh libs/nvidia/ffmpeg-archive.sh "$archive")
 kit=libs/nvidia/build/full-kit
 rm -rf "$kit"
 mkdir -p "$kit/bin" "$kit/media"
@@ -18,13 +19,6 @@ blood=${BLOOD:-blood}
 "$blood" build nvidia.cli.main --release -o "$kit/bbnvidia"
 python3 -I libs/nvidia/tools/translate.py --blood "$blood" --out libs/nvidia/build
 cp libs/nvidia/build/kernels.ptx "$kit/"
-if [ -z "$archive" ]; then
-  base=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest
-  name=ffmpeg-n9.1-latest-linux64-gpl-9.1.tar.xz
-  archive=libs/nvidia/build/$name
-  curl -sSfL -o "$archive" "$base/$name"
-  curl -sSfL "$base/checksums.sha256" | grep " $name\$" | sed "s| .*|  $archive|" | sha256sum -c -
-fi
 cp "$archive" "$kit/ffmpeg.tar.xz"
 tar xf "$archive" -C "$kit/bin" --strip-components=2 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
 cp "$media"/noisy-*.mp4 "$media"/hdr-*.mp4 "$media"/clean-dancers.mp4 "$kit/media/"

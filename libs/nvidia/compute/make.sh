@@ -4,11 +4,12 @@
 #   sh libs/nvidia/compute/make.sh MEDIA_FOLDER FFMPEG_ARCHIVE
 #
 # MEDIA_FOLDER comes from libs/nvidia/kit/make-media.sh; only the first second or so of four clips is taken, without encoding again. The archive is
-# a build of ffmpeg 9.1 from BtbN/FFmpeg-Builds (GPL version 3, its text is inside) and goes along unchanged.
+# the pinned FFmpeg 9.1 archive in libs/nvidia/ffmpeg-archive.sh (GPL version 3, its text is inside) and goes along unchanged.
 set -eu
 media=$(cd "$1" && pwd)
 archive=$(readlink -f "$2")
 cd "$(dirname "$0")/../../.."
+archive=$(sh libs/nvidia/ffmpeg-archive.sh "$archive")
 kit=libs/nvidia/build/compute-kit
 rm -rf "$kit"
 mkdir -p "$kit/clips" libs/nvidia/build/pack

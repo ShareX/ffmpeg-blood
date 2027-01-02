@@ -17,7 +17,7 @@ import json, math, os, shlex, statistics, subprocess, sys, tempfile, time
 import bench
 from bench import OUT, REPO, ROOT
 
-FF = f"{ROOT}/tools/ff3/bin/ffmpeg"
+FF = bench.alternate(os.environ.get("FFMPEG_SVT", f"{ROOT}/tools/ff3/bin/ffmpeg"))
 FF2 = bench.FF
 RAW = f"{ROOT}/media/enc"
 CLIPS = ["foodmarket", "ride", "driving"]

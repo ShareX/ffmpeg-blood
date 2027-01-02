@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fill the conversion matrix from the everyday fixtures and the two actual CLIs."""
 import argparse
+import ffmpeg_reference
 import json
 import os
 from pathlib import Path
@@ -186,12 +187,11 @@ def main():
     parser.add_argument("smear", type=checks.executable)
     parser.add_argument("media", type=Path)
     parser.add_argument("report", type=Path)
-    parser.add_argument("--ffmpeg", type=checks.executable, default="ffmpeg")
-    parser.add_argument("--ffprobe", type=checks.executable, default="ffprobe")
+    ffmpeg_reference.arguments(parser)
     parser.add_argument("--runs", type=int, default=6)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--only", nargs="+", choices=jobs())
-    a = parser.parse_args()
+    a = ffmpeg_reference.checked(parser)
     if a.runs <= 0 or a.runs % 2:
         parser.error("choose an even positive run count")
     specs = jobs()

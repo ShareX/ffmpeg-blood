@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Collect default-policy timings, output checks and separate routing probes for the 60 commands."""
 import argparse
+import ffmpeg_reference
 import hashlib
 import json
 import os
@@ -14,7 +15,7 @@ import compat_check
 HERE = Path(__file__).resolve().parent
 STEPS = ("installed", "timing", "compare", "checked", "standalone", "preferred")
 TOOLS = ("everyday.txt", "named.txt", "everyday.py", "compare.py", "compat_check.py",
-         "media.py", "format_matrix.py", "everyday_report.py")
+         "media.py", "format_matrix.py", "everyday_report.py", "ffmpeg_reference.py")
 
 
 def commands():
@@ -31,7 +32,7 @@ def snapshot(args):
     """Reject resumes that mix different programs, inputs, harnesses or trial counts."""
     if os.path.samefile(args.smear, args.ffmpeg):
         raise ValueError("provide a separate FFmpeg reference")
-    return dict(policy="installed", runs=args.runs,
+    return dict(policy="installed", runs=args.runs, ffmpeg_version=ffmpeg_reference.VERSION,
                 binary=compat_check.sha256(Path(args.smear)), reference=compat_check.sha256(Path(args.ffmpeg)),
                 probe=compat_check.sha256(Path(args.ffprobe)), tools=fingerprint(HERE / f for f in TOOLS),
                 fixtures=fingerprint(p for p in args.media.iterdir() if p.is_file()),
@@ -57,12 +58,11 @@ def main():
     p.add_argument("smear", type=compat_check.executable)
     p.add_argument("media", type=Path)
     p.add_argument("out", type=Path)
-    p.add_argument("--ffmpeg", type=compat_check.executable, default="ffmpeg")
-    p.add_argument("--ffprobe", type=compat_check.executable, default="ffprobe")
+    ffmpeg_reference.arguments(p)
     p.add_argument("--runs", type=int, default=6)
     p.add_argument("--resume", action="store_true", help="skip complete steps for the same build and inputs")
     p.add_argument("--steps", nargs="+", choices=STEPS, default=STEPS)
-    a = p.parse_args()
+    a = ffmpeg_reference.checked(p)
     if not a.media.is_dir() or a.runs < 2 or a.runs % 2:
         p.error("supply an input directory and an even, positive run count")
     a.out.mkdir(parents=True, exist_ok=True)

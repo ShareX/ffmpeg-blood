@@ -50,8 +50,22 @@ update [the Homebrew formula](Formula/smear.rb) for a new version.
 
 ## Check compatibility
 
-Use a separate FFmpeg and ffprobe installation for comparisons. This example
-generates its inputs locally in a fresh directory and checks MP3 encoding.
+CI and the comparison tools pin **FFmpeg and ffprobe 9.1**. This reference
+is separate from the CLI fallback. Build it once from the checksum-verified
+[upstream archive](https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz) or supply
+a matching pair via `FFMPEG` and `FFPROBE`. See the
+[dependencies and matrix commands](dropin/tools/compat_check.md).
+
+```sh
+python3 dropin/tools/ffmpeg_reference.py build
+python3 dropin/tools/ffmpeg_reference.py check
+python3 dropin/tools/ffmpeg_reference.py run python3 dropin/tools/packet_audio.py build/smear
+```
+
+Use `run` for individual tests and library benchmarks that look up tools
+on `PATH`. The matrix and compatibility commands check both versions
+directly. This example generates inputs in a fresh directory and checks
+MP3 encoding.
 
 ```sh
 work=$(mktemp -d)
