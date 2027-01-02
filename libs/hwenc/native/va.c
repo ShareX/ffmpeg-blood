@@ -297,8 +297,8 @@ static int32_t set_up(Encoder *e) {
     r = va.vaCreateImage(d, &nv12, e->coded_wide, e->coded_high, &e->image);
     if (r != VA_STATUS_SUCCESS) return failed(e, "the memory for a picture", r);
     e->has_image = 1;
-    // Room for a picture that does not get smaller at all.
-    unsigned room = (unsigned)e->coded_wide * e->coded_high * 3 / 2 + 65536;
+    // Twice the size of the picture: noise at a good quality gets larger than it was.
+    unsigned room = (unsigned)e->coded_wide * e->coded_high * 3 + 65536;
     r = va.vaCreateBuffer(d, e->context, VAEncCodedBufferType, room, 1, NULL, &e->coded);
     if (r != VA_STATUS_SUCCESS) {
         e->coded = VA_INVALID_ID;

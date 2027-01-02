@@ -216,3 +216,23 @@ test "a size beyond the card is refused with its limits" {
         assert why != ""
     }
 }
+
+test "noise at the best quality fits, though it gets larger than the picture was" {
+    provide { Native, std.sys.Stdio.Null } {
+        for codec in [Codec.H264, .H265] {
+            if card(codec) is .None { continue }
+            let e = Encoder.open(Settings { codec, width: 1280, height: 720, quality: 1 })?
+            let x: u64 = 1
+            let noise: Vec<u8> = []
+            for _ in 0..e.picture_size() {
+                x = (x * 1103515245 + 12345) & 0x7FFF_FFFF
+                noise.push((x >> 16 & 255).to_u8())
+            }
+            let r = try e.push(noise, std.sync.Atomic.new(false))
+            let size = if e.pull() is .Some(p) { p.data.len() } else { 0 }
+            e.close()
+            assert r?
+            assert size > noise.len()
+        }
+    }
+}
