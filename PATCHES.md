@@ -2,9 +2,9 @@
 
 This is ShareX's fork of [alecharmon/smear](https://github.com/alecharmon/smear) (MIT). ShareX Blood calls its packages inside its own programs; it does not start the `smear` program.
 
-Base: upstream `main` at `86ec0029f880ae3f1667366ca9f44527c85e39e1` (2 January 2027). The only upstream release, `v0.1.0`, lacks much of the work we need, so the base is a tested commit. Move the base to a release tag once one contains this commit.
+Base: upstream `main` at `b8498d23e52d6b809dcb0aa579db32b7c766aabc` (2 January 2027). The only upstream release, `v0.1.0`, lacks much of the work we need, so the base is a tested commit. Move the base to a release tag once one contains this commit.
 
-Check this list against the branch: `git log --no-merges 86ec002..sharex`.
+Check this list against the branch: `git log --no-merges b8498d2..sharex`. It also lists the commits of the dropped patches 1 to 3 (below), which stay reachable while the branch holds upstream's version of their lines. The other numbers stay, because the code marks them.
 
 ## Branches
 
@@ -18,10 +18,7 @@ Check this list against the branch: `git log --no-merges 86ec002..sharex`.
 
 | # | Where | What was wrong | Our issue | Commits | Upstream |
 |---|---|---|---|---|---|
-| 1 | `libs/hevc/intra.blood` | With Blood 0.0.25 a program for Windows that holds the H.265 decoder as `hevcenc` uses it does not link (`__udivti3`). The test "the decoder of this repository gets the encoder's own pictures of a page that is scrolled" shows it | Issues are off on the fork | `6892abe`, `95feeb5` | [alecharmon/smear#94](https://github.com/alecharmon/smear/pull/94), merged 2 January 2027. Drop it at the next move of the base |
-| 2 | `libs/{mp4,mkv,h264,hevc,vp9,av1}` | A project that fetches these libraries also checked the command and the fuzzer inside them, and a fetched package may not wire `std.sys.Host`. A plain `blood check` or `blood lint` of that project shows it | Issues are off on the fork | `4edc936` | [alecharmon/smear#102](https://github.com/alecharmon/smear/pull/102), merged 2 January 2027, with patch 3. Drop it at the next move of the base |
-| 3 | `package.blood` of `mp4`, `mkv` and of every package that depends on them | `mp4` and `mkv` did not allow the `.Scheduler` their threaded functions need, so a project that fetches them could not grant it, and every `blood lint` and plain `blood check` there was refused | Issues are off on the fork | `b82fb26` | [alecharmon/smear#102](https://github.com/alecharmon/smear/pull/102), merged 2 January 2027, with patch 2. Drop it at the next move of the base |
-| 4 | `libs/{h264,hevc,vp9,av1}/decoder.blood` | `Video.next` went on through pictures that are never shown without looking at anything, so a caller could not cancel. `Video.next_unless` takes the caller's stop flag. Later corrections: H.264 took 4.2% more instructions, so it has the loop twice; AV1 also looks at the flag between units that hold no picture | Issues are off on the fork | `79a2700`, `8e0b1b7`, `cbbb5ab` | [alecharmon/smear#106](https://github.com/alecharmon/smear/pull/106), open |
+| 4 | `libs/{h264,hevc,vp9,av1}/decoder.blood` | `Video.next` went on through pictures that are never shown without looking at anything, so a caller could not cancel. `Video.next_unless` takes the caller's stop flag. Later corrections: H.264 took 4.2% more instructions, so it has the loop twice; AV1 also looks at the flag between units that hold no picture. Since upstream's H.265 pairs, the H.265 flag goes through `poll_until`; `hevc.extract`, which reads pairs, takes no flag | Issues are off on the fork | `79a2700`, `8e0b1b7`, `cbbb5ab` | [alecharmon/smear#106](https://github.com/alecharmon/smear/pull/106), open |
 | 5 | `libs/{hevc,vp9,av1}` | Only H.264 told the matrix and the range that the video names. H.265, VP9 and AV1 pictures now carry `look.matrix` and `look.full` too | Issues are off on the fork | `79058b2` | Not offered: it adds public fields, which needs the owner's yes |
 | 6 | programs in `libs/{aac,opus,mp3,gif,webp,frames,scale,resample,loud,hls,h264enc,hevcenc,vp9enc,av1enc}` | As patch 2, for the libraries that a converter calls. The code of `bbframes` that runs `ffmpeg` moved to `libs/frames/cli`, so `frames` needs no `.Process` | Issues are off on the fork | `16dc522` | [alecharmon/smear#104](https://github.com/alecharmon/smear/pull/104), open, with patches 7 and 8 |
 | 7 | `package.blood` of `aac`, `opus`, `webp` | Edges to `loud`, `mp3`, `resample` and `frames` did not allow `.Scheduler` | Issues are off on the fork | `133e383` | [alecharmon/smear#104](https://github.com/alecharmon/smear/pull/104), open |
@@ -36,9 +33,15 @@ Check this list against the branch: `git log --no-merges 86ec002..sharex`.
 
 `a62f851` and its revert `a16b3fa` also show in the `git log` check below. Together they change nothing; patch 3 took their place.
 
-## Offered upstream, not carried by `sharex`
+## Dropped because upstream has them
 
-- [alecharmon/smear#103](https://github.com/alecharmon/smear/pull/103), merged 2 January 2027: on Windows, `smear` and `smear-probe` could run an `ffmpeg.exe` or `ffprobe.exe` from the current folder when `PATH` has an empty entry. We do not ship that program. It comes with the next move of the base.
+| # | What | Commits | Upstream |
+|---|---|---|---|
+| 1 | The H.265 decoder did not link in a program for Windows (`__udivti3`) | `6892abe`, `95feeb5` | [alecharmon/smear#94](https://github.com/alecharmon/smear/pull/94) |
+| 2 | Commands and fuzzers of the video libraries as packages of their own | `4edc936` | [alecharmon/smear#102](https://github.com/alecharmon/smear/pull/102) |
+| 3 | `.Scheduler` for `mp4`, `mkv` and the packages that depend on them | `b82fb26` | [alecharmon/smear#102](https://github.com/alecharmon/smear/pull/102) |
+
+Not carried as a patch: [alecharmon/smear#103](https://github.com/alecharmon/smear/pull/103) (`smear` and `smear-probe` on Windows and an empty `PATH` entry). It is in this base.
 
 ## Rules
 
@@ -49,5 +52,15 @@ Check this list against the branch: `git log --no-merges 86ec002..sharex`.
 - Join the old branch with a merge that takes nothing (`-s ours`) instead of a force-push.
 
 ## Checked at this base
+
+Instructions to decode a 10 s 720p30 `testsrc2` film with `hevc.cli` and `h264.cli`, one thread, Linux x64, in millions:
+
+| | Before the move (`0ecb5183`) | After | Upstream `b8498d2` alone |
+|---|---|---|---|
+| H.265 | 7808.7 | 7794.0 | 7791.7 |
+| H.264 | 6973.3 | 6973.3 | 6973.3 |
+
+`next_unless` with an unset flag gives the same counts as `next`. The pictures are byte for byte the same in all three.
+
 
 Blood 0.0.25, workflow `sharex` (`.github/workflows/sharex.yml`), which runs `blood check` (`.github/sharex-check.sh`, also on a project that only fetches the reading libraries) and the tests of the 25 packages in `mp4`, `mkv`, `subs`, `h264`, `hevc`, `vp9`, `av1`, `thumbs`, `jpeg`, `frames`, `webp`, `hls`, `aac`, `mp3`, `opus`, `vorbis`, `flac`, `resample`, `loud`, `gif`, `scale`, `h264enc`, `hevcenc`, `vp9enc` and `av1enc` on Windows x64, Linux x64 and Linux arm64. The other packages of the repository are not checked. The Windows code of the drop-in program (`dropin/`) is not used by any of these packages.
