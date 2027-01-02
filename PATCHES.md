@@ -28,6 +28,7 @@ Check this list against the branch: `git log --no-merges b8498d2..sharex`. It al
 | 11 | `libs/aac` | AAC could only be made from a WAV file. `aac.Stream`. Later correction: a sample that is not a number made it run for ever | Issues are off on the fork | `805c762`, `7c8932f` | Not offered: new function |
 | 12 | `libs/opus` | The same for Opus. `opus.Stream`, 48000 Hz. Later corrections: a piece that ended up to 119 samples before the end of a part left a gap there; a sample that is not a number became a loud click | Issues are off on the fork | `17155a5`, `3707b0e`, `c33fcf5` | Not offered: new function |
 | 13 | `libs/frames` | No animated PNG. `frames.Animation` | Issues are off on the fork | `5b8b94b` | Not offered: new function |
+| 14 | `libs/vp8` | No VP8 reading. A new decoder (RFC 6386) in the shape of the other video decoders, with `next_unless` and the colours of a picture. It uses `webp`'s arithmetic reader, transforms and loop filter, and changes no file of upstream's except `workspace.blood`. It decodes on the caller's thread; `Options.threads` does nothing | Issues are off on the fork | `ace8768` | Not offered: new function |
 
 `libs/trial` (`671d02e`) is ours alone: one complete call of each encoder, with tests.
 
@@ -63,4 +64,4 @@ Instructions to decode a 10 s 720p30 `testsrc2` film with `hevc.cli` and `h264.c
 `next_unless` with an unset flag gives the same counts as `next`. The pictures are byte for byte the same in all three.
 
 
-Blood 0.0.25, workflow `sharex` (`.github/workflows/sharex.yml`), which runs `blood check` (`.github/sharex-check.sh`, also on a project that only fetches the reading libraries) and the tests of the 25 packages in `mp4`, `mkv`, `subs`, `h264`, `hevc`, `vp9`, `av1`, `thumbs`, `jpeg`, `frames`, `webp`, `hls`, `aac`, `mp3`, `opus`, `vorbis`, `flac`, `resample`, `loud`, `gif`, `scale`, `h264enc`, `hevcenc`, `vp9enc` and `av1enc` on Windows x64, Linux x64 and Linux arm64. The other packages of the repository are not checked. The Windows code of the drop-in program (`dropin/`) is not used by any of these packages.
+Blood 0.0.25, workflow `sharex` (`.github/workflows/sharex.yml`), which runs `blood check` (`.github/sharex-check.sh`, also on a project that only fetches the reading libraries) and the tests of the 26 packages in `mp4`, `mkv`, `subs`, `h264`, `hevc`, `vp8`, `vp9`, `av1`, `thumbs`, `jpeg`, `frames`, `webp`, `hls`, `aac`, `mp3`, `opus`, `vorbis`, `flac`, `resample`, `loud`, `gif`, `scale`, `h264enc`, `hevcenc`, `vp9enc` and `av1enc` on Windows x64, Linux x64 and Linux arm64. The other packages of the repository are not checked. The Windows code of the drop-in program (`dropin/`) is not used by any of these packages.
