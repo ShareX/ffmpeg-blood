@@ -215,7 +215,7 @@ priv enum Step {
 
 /// How the file is cut and where the sound goes.
 @derive(Copy)
-priv struct Plan { j: Task, span: u64, begin: u64, parts: u64, data_at: u64, frame_bytes: u64 }
+priv struct Plan { j: Task, span: u64, begin: u64, parts: u64, data_at: u64, frame_bytes: u64, most: u64 }
 
 priv fn Plan.start(m: Plan, k: u64) -> u64 { std.num.min(m.begin + k * m.span, m.j.size) }
 
@@ -247,6 +247,11 @@ priv fn Meeting.take(mut s: Meeting, move p: Piece, m: Plan) {
         } }
         if total > 0 && p.samples > total - s.samples && !p.shorten(total - s.samples, m.frame_bytes) {
             s.fault = .Some("there is more sound than the $total samples that the first block tells")
+            return
+        }
+        // FORK PATCH: #21
+        if p.samples > m.most - s.samples {
+            s.fault = .Some("more than the ${m.most} samples that are allowed")
             return
         }
         if p.samples > MAX_FRAMES - s.samples {
@@ -330,9 +335,11 @@ priv fn Meeting.choose(mut s: Meeting, m: Plan) -> Step {
     .Wait
 }
 
-priv fn work_back(input: std.os.Fd, output: std.os.Fd, m: Plan, shared: std.sync.Mutex<Meeting>, mut t: Bench) needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn work_back(input: std.os.Fd, output: std.os.Fd, m: Plan, shared: std.sync.Mutex<Meeting>, mut t: Bench, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.tasks.Tasks } {
     let buf = std.bytes.Bytes.new()
     loop {
+        // FORK PATCH: #21. Every thread looks before each step, so that none waits for one that has left.
+        if stop.load(.Relaxed) { return }
         let step = shared.with { mut s => s.choose(m) }
         match move step {
             .Stop => { return }
@@ -396,9 +403,19 @@ priv fn work_back(input: std.os.Fd, output: std.os.Fd, m: Plan, shared: std.sync
 /// `span` bytes. Returns the number of samples, the MD5 of the sound, and how many bytes
 /// follow the last frame.
 pub fn unpack(input: std.os.Fd, i: Info, begin: u64, output: std.os.Fd, data_at: u64, span: u64, threads: u64) -> (u64, [u8; 16], u64) needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, Bad } {
+    let never = std.sync.Atomic.new(false)
+    // The flag is never set, so there is always an answer.
+    unpack_unless(input, i, begin, output, data_at, span, threads, std.u64.MAX, never)? ?? (0, [0; 16], 0)
+}
+
+/// Like [[unpack]], but it fails as soon as there are more than `most` samples of each channel, before any of the excess is written, and it stops
+/// soon after `stop` is set. Returns `.None` when it stopped early; what was written stays in `output`.
+/// FORK PATCH: #21
+pub fn unpack_unless(input: std.os.Fd, i: Info, begin: u64, output: std.os.Fd, data_at: u64, span: u64, threads: u64, most: u64, stop: std.sync.Atomic<bool>) -> Option<(u64, [u8; 16], u64)> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, Bad } {
+    if stop.load(.Relaxed) { return .None }
     let size = std.sys.Fs.size(input)?
     let shape = shape_of(i.depth)
-    let m = Plan { j: Task { info: i, shape, size }, span, begin, parts: (size - begin + span - 1) / span, data_at, frame_bytes: shape.kind.bytes() * i.channels }
+    let m = Plan { j: Task { info: i, shape, size }, span, begin, parts: (size - begin + span - 1) / span, data_at, frame_bytes: shape.kind.bytes() * i.channels, most }
     let made: Vec<Option<Piece>> = []
     let raw: Vec<Option<std.bytes.Bytes>> = []
     for _ in 0..ahead(threads) {
@@ -411,11 +428,12 @@ pub fn unpack(input: std.os.Fd, i: Info, begin: u64, output: std.os.Fd, data_at:
     })
     let benches: Vec<Bench> = []
     for _ in 0..threads { benches.push(Bench.new(i.channels)) }
-    std.tasks.par_for_chunks_mut(mut benches, 1) { _, t => work_back(input, output, m, shared, mut t[0]) }
+    std.tasks.par_for_chunks_mut(mut benches, 1) { _, t => work_back(input, output, m, shared, mut t[0], stop) }
     let s = std.sync.Mutex.into_inner(move shared)
     if s.fault is .Some(why) { fail Bad { why: why.clone() } }
+    if stop.load(.Relaxed) { return .None }
     if i.total > 0 && s.samples < i.total { fail Bad { why: "the file is cut off: it has ${s.samples} of ${i.total} samples" } }
     let sum: [u8; 16] = [0; 16]
     if move s.md5 is .Some(x) { sum = x.sum() }
-    (s.samples, sum, size - s.at)
+    .Some((s.samples, sum, size - s.at))
 }
