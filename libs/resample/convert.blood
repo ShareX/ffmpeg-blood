@@ -190,6 +190,69 @@ pub fn convert_file(p: Plan, input: std.os.Fd, w: Wav, output: std.os.Fd, out_at
     total
 }
 
+/// Like [[file_block]], checking `stop` before reading, filtering and writing.
+/// FORK PATCH: #17
+priv fn file_block_unless(p: Plan, input: std.os.Fd, w: Wav, output: std.os.Fd, out_at: u64, k: u64, total: u64, mut me: Worker, stop: std.sync.Atomic<bool>) -> bool needs { std.sys.Fs } {
+    if stop.load(.Relaxed) { return false }
+    let count = block_count(p, k, total)
+    let (lo, hi) = p.shape.span(k * p.block, count)
+    let (from, to) = inside(lo, hi, 0, w.frames)
+    let size = p.from.frame()
+    let raw = std.mem.take(mut me.raw)
+    read_piece(input, w.data_at + from * size, (to - from) * size, mut raw) catch { std.sys.IoError { .. } => raw.clear() }
+    if raw.len() != (to - from) * size {
+        me.raw = move raw
+        me.fault = .Some("cannot read the sound")
+        return false
+    }
+    if stop.load(.Relaxed) {
+        me.raw = move raw
+        return false
+    }
+    make_block(p, k, count, raw.view_of(), from, mut me)
+    me.raw = move raw
+    if stop.load(.Relaxed) { return false }
+    if !write_piece(output, out_at + k * p.block * p.to.frame(), me.made.view_of()) {
+        me.fault = .Some(NOT_WRITTEN.clone())
+        return false
+    }
+    true
+}
+
+/// Like [[convert_file]], but stops between blocks soon after `stop` is set.
+/// Returns `.Some(frames)` when the whole file was converted, or `.None` when `stop` ended it early (leaving any already-written bytes in `output`).
+/// FORK PATCH: #17
+pub fn convert_file_unless(p: Plan, input: std.os.Fd, w: Wav, output: std.os.Fd, out_at: u64, mut workers: Vec<Worker>, stop: std.sync.Atomic<bool>, limit: u64 = std.u64.MAX) -> Option<u64>
+    needs { std.sys.Fs, std.tasks.Tasks } fails { Bad }
+{
+    if stop.load(.Relaxed) { return .None }
+    let total = std.num.min(p.shape.count(w.frames), limit)
+    let blocks = (total + p.block - 1) / p.block
+    let next = std.sync.Atomic.new(0u64)
+    let stopped = std.sync.Atomic.new(false)
+    std.tasks.par_for_chunks_mut(mut workers, 1) { _, me =>
+        loop {
+            if stop.load(.Relaxed) {
+                stopped.store(true, .Relaxed)
+                next.store(blocks, .Relaxed)
+                break
+            }
+            let k = next.fetch_add(1, .Relaxed)
+            if k >= blocks { break }
+            if !file_block_unless(p, input, w, output, out_at, k, total, mut me[0], stop) {
+                if stop.load(.Relaxed) {
+                    stopped.store(true, .Relaxed)
+                    next.store(blocks, .Relaxed)
+                }
+                break
+            }
+        }
+    }
+    if stopped.load(.Relaxed) || stop.load(.Relaxed) { return .None }
+    first_fault(workers)?
+    .Some(total)
+}
+
 /// The same for raw samples from standard input.
 pub fn convert_stream(p: Plan, output: std.os.Fd, out_at: u64, mut workers: Vec<Worker>) -> u64
     needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Bad }

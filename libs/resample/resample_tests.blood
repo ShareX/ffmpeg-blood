@@ -445,3 +445,80 @@ test "wav: impossible formats" {
     let short = try { read_fmt(good[0..15])?.rate } catch { Bad { .. } => 0 }
     assert short == 0
 }
+
+test "convert_file_unless stops before starting or mid-run without writing a full file" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let from = format(.S16, 1, 48000)
+        let to = format(.F32, 1, 44100)
+        let small = noisy(from, 20000, 7)
+        std.sys.Fs.write("small.raw", small)?
+        let p = Plan.new(from, to, false)?
+        let w = Wav { f: from, data_at: 0, frames: 20000 }
+        {
+            let input = std.sys.Fs.open("small.raw", .Read)?
+            defer std.sys.Fs.close_quiet(move input)
+            let ref_out = std.sys.Fs.open("ref.raw", .ReadWriteCreateTrunc)?
+            defer std.sys.Fs.close_quiet(move ref_out)
+            let workers = make_workers(p, 2)
+            assert convert_file(p, input, w, ref_out, 0, mut workers)? == p.shape.count(w.frames)
+        }
+        let stop = std.sync.Atomic.new(false)
+        {
+            let input = std.sys.Fs.open("small.raw", .Read)?
+            defer std.sys.Fs.close_quiet(move input)
+            let same_out = std.sys.Fs.open("same.raw", .ReadWriteCreateTrunc)?
+            defer std.sys.Fs.close_quiet(move same_out)
+            let workers = make_workers(p, 2)
+            assert convert_file_unless(p, input, w, same_out, 0, mut workers, stop)? == .Some(p.shape.count(w.frames))
+        }
+        assert std.sys.Fs.read("same.raw")? == std.sys.Fs.read("ref.raw")?
+
+        stop.store(true, .Relaxed)
+        {
+            let input = std.sys.Fs.open("small.raw", .Read)?
+            defer std.sys.Fs.close_quiet(move input)
+            let empty_out = std.sys.Fs.open("empty.raw", .ReadWriteCreateTrunc)?
+            defer std.sys.Fs.close_quiet(move empty_out)
+            let workers = make_workers(p, 2)
+            assert convert_file_unless(p, input, w, empty_out, 0, mut workers, stop)? is .None
+        }
+        assert std.sys.Fs.read("empty.raw")?.is_empty()
+
+        // Mid-run stop across ~30 blocks (4,000,000 mono S16 frames -> ~3,675,000 F32 frames).
+        if std.tasks.Tasks.width() >= 2 {
+            let frames: u64 = 4_000_000
+            let big = Vec.filled(frames * 2, 0u8)
+            std.sys.Fs.write("big.raw", big)?
+            let bw = Wav { f: from, data_at: 0, frames }
+            let full_bytes = p.shape.count(frames) * to.frame()
+            let res: Option<u64> = .Some(0)
+            let err = ""
+            {
+                let input = std.sys.Fs.open("big.raw", .Read)?
+                defer std.sys.Fs.close_quiet(move input)
+                let out = std.sys.Fs.open("mid.raw", .ReadWriteCreateTrunc)?
+                defer std.sys.Fs.close_quiet(move out)
+                let workers = make_workers(p, 2)
+                let mid = std.sync.Atomic.new(false)
+                let done = std.sync.Atomic.new(false)
+                scope {
+                    let watcher = fork {
+                        while !done.load(.Relaxed) {
+                            let sz = match (try std.sys.Fs.stat("mid.raw")) { .Ok(s) => s.len, .Err(_) => 0u64 }
+                            if sz > 0 {
+                                mid.store(true, .Relaxed)
+                                break
+                            }
+                        }
+                    }
+                    try { res = convert_file_unless(p, input, bw, out, 0, mut workers, mid)? } catch { Bad { why } => { err = why.clone() } }
+                    done.store(true, .Relaxed)
+                    watcher.join_ok()
+                }
+            }
+            assert err == ""
+            assert res is .None
+            assert std.sys.Fs.read("mid.raw")?.len() < full_bytes
+        }
+    }
+}
