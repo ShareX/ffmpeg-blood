@@ -373,3 +373,84 @@ test "AAC at millisecond time scale follows the duration of the last packet" {
         }
     }
 }
+
+test "decode_track_unless stops before opening or mid-run without leaving a full file" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Env.Empty, std.tasks.PoolTasks } {
+        // A small real M4A for exact parity when stop is unset and immediate exit when stop is set.
+        std.sys.Fs.write("in.wav", test_wav(48000, 2, 12000))?
+        assert run(["encode", "in.wav", "-o", "small.m4a"]) == 0
+        decode_track("small.m4a", 0, 48000, 2, true, false, "ref.wav")?
+        let stop = std.sync.Atomic.new(false)
+        assert decode_track_unless("small.m4a", 0, 48000, 2, true, false, "same.wav", stop)?
+        assert std.sys.Fs.read("same.wav")? == std.sys.Fs.read("ref.wav")?
+
+        stop.store(true, .Relaxed)
+        assert !decode_track_unless("small.m4a", 0, 48000, 2, true, false, "never.wav", stop)?
+        assert !std.sys.Fs.exists("never.wav")?
+
+        // A long silent M4A (12288 packets = 48 stretches, ~262 s) to exercise mid-run cancellation.
+        let pkt = Bits.new()
+        pkt.put(0, 3)
+        pkt.put(0, 4)
+        pkt.put(0, 22)
+        pkt.put(7, 3)
+        pkt.close()
+        let count: u64 = 12288
+        let raw: Vec<u8> = Vec.with_capacity(count * pkt.out.len())
+        let sizes: Vec<u32> = Vec.with_capacity(count)
+        for _ in 0..count {
+            raw.push_bytes(pkt.out)
+            sizes.push(pkt.out.len().to_u32())
+        }
+        let plan = Plan.new(48000, 1, (count - 1) * FRAME, 64000, Knobs.new(64000))
+        write_movie(plan, [Made { bytes: move raw, sizes: move sizes }], "long.m4a")?
+
+        // Single-stretch check with an already-set flag writes nothing.
+        let fd = std.sys.Fs.open("long.m4a", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let m = mp4.Movie.read(fd)?
+        let looks: u64 = 0
+        assert read_index_until(m, 0, true) {
+            looks += 1
+            looks > 2
+        }? is .None
+        let song = read_index(m, 0, true)?
+        let out_fd = std.sys.Fs.open("partial.wav", .ReadWriteCreateTrunc)?
+        let k = Desk { t: Reading.new(), g: Grid.new(song.rate_index), turns: Turns.new(), floating: false }
+        let w = Player.new(1)
+        assert !play_unless(k, song, fd, out_fd, 44, 0, mut w, stop)
+        assert !w.unread && w.wrong == .Nothing
+        std.sys.Fs.close_quiet(move out_fd)
+        assert std.sys.Fs.read("partial.wav")?.is_empty()
+
+        // Mid-run stop during decode_track_unless: trigger once the output file is created.
+        if std.tasks.Tasks.width() >= 2 {
+            let mid = std.sync.Atomic.new(false)
+            let done = std.sync.Atomic.new(false)
+            let err = ""
+            let finished = true
+            scope {
+                let watcher = fork {
+                    while !done.load(.Relaxed) {
+                        if (std.sys.Fs.exists("mid.wav") ?? false) {
+                            mid.store(true, .Relaxed)
+                            break
+                        }
+                    }
+                }
+                try {
+                    finished = decode_track_unless("long.m4a", 0, 48000, 1, false, false, "mid.wav", mid)?
+                } catch {
+                    std.sys.IoError { kind, .. } => { err = "io: $kind" }
+                    Refused { why } => { err = why.clone() }
+                    mp4.Bad { why } => { err = why.clone() }
+                }
+                done.store(true, .Relaxed)
+                watcher.join_ok()
+            }
+            assert err == ""
+            assert !finished
+            assert !std.sys.Fs.exists("mid.wav")?
+        }
+    }
+}

@@ -126,6 +126,14 @@ pub fn read_track(m: mp4.Movie, track: u64) -> Song fails { Refused, mp4.Bad } {
 
 /// Only the WAV decoder can use a 5.1 index. The encoder and other callers still get at most two channels.
 fn read_index(m: mp4.Movie, track: u64, wav: bool) -> Song fails { Refused, mp4.Bad } {
+    let .Some(s) = read_index_until(m, track, wav) { false }? else { fail Refused { why: "stopped" } }
+    s
+}
+
+/// Like [[read_index]], returning `.None` if `gone` becomes true while walking the sample table.
+/// FORK PATCH: #15
+fn read_index_until(m: mp4.Movie, track: u64, wav: bool, gone: () -> bool) -> Option<Song> fails { Refused, mp4.Bad } {
+    if gone() { return .None }
     if track >= m.tracks.len() || m.tracks[track].handler != mp4.AUDIO { fail Refused { why: "there is no such sound track" } }
     let t = m.tracks[track]
     if wav && mp4.sample_entries(m, track)?.len() != 1 { fail Refused { why: "the track changes its sound settings" } }
@@ -139,6 +147,7 @@ fn read_index(m: mp4.Movie, track: u64, wav: bool) -> Song fails { Refused, mp4.
     let start: i64 = 0
     let last_ticks: u64 = 0
     while walk.next(m)? is .Some(x) {
+        if s.place.len() & 4095 == 0 && gone() { return .None }
         if wav && x.entry != 1 { fail Refused { why: "a packet uses unknown sound settings" } }
         last_ticks = x.duration
         if s.place.is_empty() { start = x.pts }
@@ -146,6 +155,7 @@ fn read_index(m: mp4.Movie, track: u64, wav: bool) -> Song fails { Refused, mp4.
         s.place.push(x.pos)
         s.size.push(x.size.to_u32())
     }
+    if gone() { return .None }
     let all = s.place.len() * FRAME
     let plan = mp4.plan(m, track)?
     let heard: u64 = 0
@@ -170,7 +180,7 @@ fn read_index(m: mp4.Movie, track: u64, wav: bool) -> Song fails { Refused, mp4.
     if find_gapless(m) is .Some(x) {
         if heard_part(x, t.edits.len(), s.pieces, all) is .Some(piece) { s.pieces = [piece] }
     }
-    s
+    .Some(s)
 }
 
 /// The numbers of the metadata item iTunSMPB: samples of delay before the sound, of padding behind it, and its length.
@@ -387,6 +397,52 @@ pub fn play(k: Desk, s: Song, fd: std.os.Fd, output: std.os.Fd, head: u64, stret
     // Where the samples of this stretch are heard.
     let before: u64 = 0
     for (a, b) in s.pieces {
+        let x = std.num.max(a, first * FRAME)
+        let y = std.num.min(b, last * FRAME)
+        if x < y {
+            let d = w.made.view_of()[(x - first * FRAME) * frame..(y - first * FRAME) * frame]
+            if !write_all_at(output, head + (before + x - a) * frame, d) {
+                w.unread = true
+                return false
+            }
+        }
+        before += b - a
+    }
+    true
+}
+
+/// Like [[play]], but stops between packets or before writing when `stop` is set.
+/// FORK PATCH: #15
+fn play_unless(k: Desk, s: Song, fd: std.os.Fd, output: std.os.Fd, head: u64, stretch: u64, mut w: Player, stop: std.sync.Atomic<bool>) -> bool needs { std.sys.Fs } {
+    if stop.load(.Relaxed) { return false }
+    let first = stretch * STRETCH
+    let last = std.num.min(first + STRETCH, s.place.len())
+    let from = if first == 0 { 0 } else { first - 1 }
+    let .Some(at) = fetch(s, fd, from, last, mut w) else {
+        w.unread = true
+        return false
+    }
+    let frame = s.channels * (if k.floating { 4 } else { 2 })
+    let bytes = FRAME * frame
+    w.made.resize((last - first) * bytes, 0)
+    for i in from..last {
+        if stop.load(.Relaxed) { return false }
+        let wrong = play_packet(k, s.channels, at[i - from], s.size[i].to_u64(), i, i == from, mut w)
+        if wrong != .Nothing {
+            w.fault = i
+            w.wrong = wrong
+            return false
+        }
+        if i >= first {
+            let off = (i - first) * bytes
+            if k.floating { put_float_frame(w.sound, s.channels, mut w.made.slice_mut(off, off + bytes)) }
+            else { put_frame(w.sound, s.channels, mut w.made.slice_mut(off, off + bytes)) }
+        }
+    }
+    // Where the samples of this stretch are heard.
+    let before: u64 = 0
+    for (a, b) in s.pieces {
+        if stop.load(.Relaxed) { return false }
         let x = std.num.max(a, first * FRAME)
         let y = std.num.min(b, last * FRAME)
         if x < y {

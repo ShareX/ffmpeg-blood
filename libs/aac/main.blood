@@ -227,6 +227,108 @@ pub fn decode_track(path: str, track: u64, rate: u64, channels: u64, floating: b
     write_song(q, input, move s)?
 }
 
+/// Like [[play_all]], but stops between stretches and packets when `stop` is set.
+/// Returns `true` when all stretches completed, or `false` when `stop` ended it early.
+/// FORK PATCH: #15
+priv fn play_all_unless(s: Song, input: std.os.Fd, output: std.os.Fd, threads: u64, floating: bool, stop: std.sync.Atomic<bool>) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, Refused } {
+    if stop.load(.Relaxed) { return false }
+    let heard: u64 = 0
+    for (a, b) in s.pieces { heard += b - a }
+    let f = loud.Format { kind: if floating { .F32 } else { .S16 }, channels: s.channels, rate: s.rate, mask: 0 }
+    let fmt: Vec<u8> = []
+    fmt.push_u16_le(if s.channels == 6 { 0xFFFE } else if floating { 3 } else { 1 })
+    fmt.push_u16_le(s.channels.to_u16())
+    fmt.push_u32_le(s.rate.to_u32())
+    fmt.push_u32_le((s.rate * f.frame()).to_u32())
+    fmt.push_u16_le(f.frame().to_u16())
+    fmt.push_u16_le((8 * f.kind.bytes()).to_u16())
+    if s.channels == 6 {
+        // WAVE_FORMAT_EXTENSIBLE, 32-bit IEEE float in FL FR FC LFE BL BR order.
+        fmt.push_u16_le(22)
+        fmt.push_u16_le(32)
+        fmt.push_u32_le(0x3F)
+        fmt.push_bytes(b"\x03\x00\x00\x00\x00\x00\x10\x00\x80\x00\x00\xAA\x00\x38\x9B\x71")
+    }
+    let none: Vec<u8> = []
+    let (head, _) = loud.new_header(loud.Wav { f, data_at: 0, frames: heard, fmt: move fmt, extras: [] }, none)
+    std.sys.Fs.write_all(output, head)?
+    let count = s.place.len() / STRETCH + (if s.place.len() % STRETCH == 0 { 0 } else { 1 })
+    let k = Desk { t: Reading.new(), g: Grid.new(s.rate_index), turns: Turns.new(), floating }
+    let players: Vec<Player> = []
+    for _ in 0..std.num.min(threads, count) { players.push(Player.new(s.channels)) }
+    let next = std.sync.Atomic.new(0u64)
+    let stopped = std.sync.Atomic.new(false)
+    std.tasks.par_for_chunks_mut(mut players, 1) { _, w =>
+        loop {
+            if stop.load(.Relaxed) {
+                stopped.store(true, .Relaxed)
+                next.store(count, .Relaxed)
+                break
+            }
+            // Stretches are taken in order, so the first wrong packet of the file is always found.
+            let i = next.fetch_add(1, .Relaxed)
+            if i >= count { break }
+            if !play_unless(k, s, input, output, head.len(), i, mut w[0], stop) {
+                if stop.load(.Relaxed) { stopped.store(true, .Relaxed) }
+                next.store(count, .Relaxed)
+                break
+            }
+        }
+    }
+    if stopped.load(.Relaxed) || stop.load(.Relaxed) { return false }
+    let first = std.u64.MAX
+    let wrong = Wrong.Nothing
+    for w in players {
+        if w.unread { fail Refused { why: "cannot read the packets or write the sound" } }
+        if w.wrong != .Nothing && w.fault < first {
+            first = w.fault
+            wrong = w.wrong
+        }
+    }
+    if wrong != .Nothing { fail Refused { why: "packet $first ${wrong.text()}" } }
+    true
+}
+
+/// Like [[decode_track]], but stops soon after `stop` is set, removing any partial output file.
+/// Returns `true` when the whole track was decoded, or `false` when `stop` ended it early.
+/// FORK PATCH: #15
+pub fn decode_track_unless(path: str, track: u64, rate: u64, channels: u64, floating: bool, whole_end: bool, to: str, stop: std.sync.Atomic<bool>) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, Refused, mp4.Bad } {
+    if stop.load(.Relaxed) { return false }
+    let q = Asked { input: path.clone(), output: to.clone(), threads: std.tasks.Tasks.width(), bitrate: 0, floating, whole_end }
+    let input = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move input)
+    let m = mp4.Movie.read(input)?
+    let .Some(s) = read_index_until(m, track, true) { stop.load(.Relaxed) }? else { return false }
+    if s.rate != rate || s.channels != channels || (channels == 6 && !floating) {
+        fail Refused { why: "inconsistent sound settings" }
+    }
+    write_song_unless(q, input, move s, stop)?
+}
+
+priv fn write_song_unless(q: Asked, input: std.os.Fd, move s: Song, stop: std.sync.Atomic<bool>) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, Refused } {
+    if stop.load(.Relaxed) { return false }
+    if q.whole_end {
+        // Up to the end of the packet in which the sound ends.
+        for i in 0..s.pieces.len() { s.pieces[i] = (s.pieces[i].0, std.num.min((s.pieces[i].1 + FRAME - 1) / FRAME, s.place.len()) * FRAME) }
+    }
+    // Only now, so that an input without sound costs no output that is there already.
+    if mp4.Input.of(q.input, input)?.is_at(q.output) { fail Refused { why: "the input and -o are the same file" } }
+    let output = std.sys.Fs.open(q.output, .ReadWriteCreateTrunc)?
+    let why: Option<str> = .None
+    let finished = false
+    try { finished = play_all_unless(s, input, output, q.threads, q.floating, stop)? } catch {
+        Refused { why: x } => { why = .Some(x) }
+        std.sys.IoError { .. } => { why = .Some("cannot write ${q.output}") }
+    }
+    std.sys.Fs.close_quiet(move output)
+    if !finished || why is .Some(_) {
+        // A device is no file to be removed.
+        if is_plain(q.output) { std.sys.Fs.remove(q.output) ?? () }
+    }
+    if why is .Some(x) { fail Refused { why: x } }
+    finished
+}
+
 priv fn decode(q: Asked) needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, Refused, mp4.Bad } {
     let input = std.sys.Fs.open(q.input, .Read)?
     defer std.sys.Fs.close_quiet(move input)
