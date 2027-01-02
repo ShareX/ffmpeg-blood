@@ -23,6 +23,16 @@ Check this list against the branch: `git log --no-merges 86ec002..sharex`.
 | 3 | `package.blood` of `mp4`, `mkv` and of every package that depends on them | `mp4` and `mkv` did not allow the `.Scheduler` their threaded functions need, so a project that fetches them could not grant it, and every `blood lint` and plain `blood check` there was refused | Issues are off on the fork | `b82fb26` | [alecharmon/smear#102](https://github.com/alecharmon/smear/pull/102), open, with patch 2 |
 | 4 | `libs/{h264,hevc,vp9,av1}/decoder.blood` | `Video.next` went on through pictures that are never shown without looking at anything, so a caller could not cancel. `Video.next_unless` takes the caller's stop flag | Issues are off on the fork | `79a2700` | Not offered: it adds a public function, which needs the owner's yes |
 | 5 | `libs/{hevc,vp9,av1}` | Only H.264 told the matrix and the range that the video names. H.265, VP9 and AV1 pictures now carry `look.matrix` and `look.full` too | Issues are off on the fork | `79058b2` | Not offered: it adds public fields, which needs the owner's yes |
+| 6 | programs in `libs/{aac,opus,mp3,gif,webp,frames,scale,resample,loud,hls,h264enc,hevcenc,vp9enc,av1enc}` | As patch 2, for the libraries that a converter calls. The code of `bbframes` that runs `ffmpeg` moved to `libs/frames/cli`, so `frames` needs no `.Process` | Issues are off on the fork | `16dc522` | [alecharmon/smear#104](https://github.com/alecharmon/smear/pull/104), open, with patches 7 and 8 |
+| 7 | `package.blood` of `aac`, `opus`, `webp` | Edges to `loud`, `mp3`, `resample` and `frames` did not allow `.Scheduler` | Issues are off on the fork | `133e383` | [alecharmon/smear#104](https://github.com/alecharmon/smear/pull/104), open |
+| 8 | `libs/frames` | `Mixer.new` asked for the processor, which a fetched package may not do, so no project could check after fetching `frames` or `webp`. `round_as_arm` is now asked for by programs; `thumbs` does not ask | Issues are off on the fork | `d2b03a9` | [alecharmon/smear#104](https://github.com/alecharmon/smear/pull/104), open |
+| 9 | `libs/gif` | A GIF could only be made from a whole file or standard input. `gif.Stream` | Issues are off on the fork | `2b58fb1` | Not offered: new function |
+| 10 | `libs/webp` | The same for animated WebP. `webp.Animation` | Issues are off on the fork | `db327bc` | Not offered: new function |
+| 11 | `libs/aac` | AAC could only be made from a WAV file. `aac.Stream` | Issues are off on the fork | `805c762` | Not offered: new function |
+| 12 | `libs/opus` | The same for Opus. `opus.Stream`, 48000 Hz | Issues are off on the fork | `17155a5` | Not offered: new function |
+| 13 | `libs/frames` | No animated PNG. `frames.Animation` | Issues are off on the fork | `5b8b94b` | Not offered: new function |
+
+`libs/trial` (`671d02e`) is ours alone: one complete call of each encoder, with tests.
 
 `a62f851` and its revert `a16b3fa` also show in the `git log` check below. Together they change nothing; patch 3 took their place.
 
