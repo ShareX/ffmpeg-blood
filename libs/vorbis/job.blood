@@ -199,11 +199,17 @@ priv fn Worker.write(mut w: Worker, fd: std.os.Fd, out: u64, low: u64, frame: u6
 
 /// Decodes everything.
 pub fn Job.run(j: Job, input: std.os.Fd, output: std.os.Fd, mut workers: Vec<Worker>) needs { std.sys.Fs, std.tasks.Tasks } fails { Bad } {
+    let _ = j.run_unless(input, output, mut workers, std.sync.Atomic.new(false))?
+}
+
+/// Like [[Job.run]], but stops between blocks soon after `stop` is set. Returns false when it stopped early; what was written stays in `output`.
+/// FORK PATCH: #19
+pub fn Job.run_unless(j: Job, input: std.os.Fd, output: std.os.Fd, mut workers: Vec<Worker>, stop: std.sync.Atomic<bool>) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { Bad } {
     let next = std.sync.Atomic.new(0u64)
     std.tasks.par_for_chunks_mut(mut workers, 1) { _, w =>
         loop {
             let k = next.fetch_add(1, .Relaxed)
-            if k >= j.blocks.len() || w[0].fault is .Some(_) { break }
+            if k >= j.blocks.len() || w[0].fault is .Some(_) || stop.load(.Relaxed) { break }
             try { w[0].run(j, input, output, j.blocks[k])? } catch {
                 Bad { why } => { w[0].fault = .Some(why) }
                 std.sys.IoError { .. } => { w[0].fault = .Some("cannot read the input or write the output") }
@@ -211,4 +217,5 @@ pub fn Job.run(j: Job, input: std.os.Fd, output: std.os.Fd, mut workers: Vec<Wor
         }
     }
     for w in workers { if w.fault is .Some(why) { fail Bad { why: why.clone() } } }
+    !stop.load(.Relaxed)
 }

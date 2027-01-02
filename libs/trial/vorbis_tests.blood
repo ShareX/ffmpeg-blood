@@ -1,0 +1,33 @@
+namespace trial
+
+test "Vorbis: the length is known first, a limit refuses, and a set stop flag writes nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stem = "trial-vorbis-${std.perf.now_ns()}"
+        let (from, to) = ("$stem.in", "$stem.raw")
+        std.sys.Fs.write(from, vorbis_sample())?
+        defer std.sys.Fs.remove(from) ?? ()
+        let input = std.sys.Fs.open(from, .Read)?
+        defer std.sys.Fs.close_quiet(move input)
+        let output = std.sys.Fs.open(to, .ReadWriteCreateTrunc)?
+        defer std.sys.Fs.close_quiet(move output)
+        defer std.sys.Fs.remove(to) ?? ()
+        let (stopped, go) = (std.sync.Atomic.new(true), std.sync.Atomic.new(false))
+        assert vorbis_raw(input, output, std.u64.MAX, stopped)? is .None
+        assert std.sys.Fs.size(output)? == 0
+        assert vorbis_refuses(input, output)
+        assert std.sys.Fs.size(output)? == 0
+        let whole = vorbis_raw(input, output, std.u64.MAX, go)?
+        let size = std.sys.Fs.size(output)?
+        assert whole is .Some(s) && s.samples > 0 && s.rate > 0 && size == s.samples * s.channels * 2
+    }
+}
+
+priv fn vorbis_refuses(input: std.os.Fd, output: std.os.Fd) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
+    try {
+        let _ = vorbis_raw(input, output, 10, std.sync.Atomic.new(false))?
+        false
+    } catch {
+        vorbis.Bad { .. } => true
+        std.sys.IoError { .. } => false
+    }
+}
