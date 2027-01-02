@@ -2,7 +2,6 @@
 Package {
     name: "ac3"
     version: "0.1.0"
-    entry: "ac3.main"
     deps: [
         // FORK PATCH: #22. loud asks for the scheduler, so the edge has to allow it.
         Dep { name: "loud", caps: [.Fs, .Stdio, .Env, .Scheduler] },
